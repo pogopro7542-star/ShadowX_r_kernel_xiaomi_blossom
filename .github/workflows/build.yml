@@ -1,4 +1,4 @@
-name: Build madaraKernel Blossom (custom OC)
+name: Build ShadowXKernel Blossom (custom OC)
 
 on:
   workflow_dispatch:
