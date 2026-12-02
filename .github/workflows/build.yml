@@ -36,20 +36,25 @@ on:
         type: string
         default: '80000'
       refresh_hz:
-        description: Display refresh target in Hz (60 = stock, max 75). Scales every panel's DSI clock.
+        description: "Display refresh target(s) in Hz. A comma list builds one zip each, e.g. 64,66,68 (60 = stock, max 80)"
         type: string
         default: '60'
+      h_trim:
+        description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
+        type: string
+        default: '0'
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: Build (${{ matrix.variant }})
+    name: Build (${{ matrix.variant }}, ${{ matrix.refresh }} Hz)
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
+        refresh: ${{ fromJSON(format('[{0}]', inputs.refresh_hz)) }}
         variant: ${{ fromJSON(inputs.variant == 'both' && '["Vanilla","RSKSU-SusFS"]' || format('["{0}"]', inputs.variant)) }}
 
     steps:
@@ -74,7 +79,8 @@ jobs:
           OC_CPU_VOLT: ${{ inputs.cpu_volt }}
           OC_GPU_KHZ: ${{ inputs.gpu_khz }}
           OC_GPU_VOLT: ${{ inputs.gpu_volt }}
-          OC_REFRESH_HZ: ${{ inputs.refresh_hz }}
+          OC_REFRESH_HZ: ${{ matrix.refresh }}
+          OC_H_TRIM: ${{ inputs.h_trim }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -154,30 +160,51 @@ jobs:
           patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
           patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
 
-          # Display refresh: scale every panel driver's DSI clock. Refresh rate is linear in PLL_CLOCK.
+          # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
+          # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
           import glob
           OC_REFRESH_HZ = float(os.environ.get('OC_REFRESH_HZ', '60'))
-          assert 60 <= OC_REFRESH_HZ <= 75, "refresh_hz must be between 60 and 75"
-          if OC_REFRESH_HZ != 60:
+          OC_H_TRIM     = int(os.environ.get('OC_H_TRIM', '0'))
+          assert 60 <= OC_REFRESH_HZ <= 80, "refresh_hz must be between 60 and 80"
+          assert 0 <= OC_H_TRIM <= 60, "h_trim must be between 0 and 60"
+
+          def _one(rx, txt):
+              m = re.findall(rx, txt)
+              return int(m[0]) if len(m) == 1 else None
+
+          if OC_REFRESH_HZ != 60 or OC_H_TRIM:
               done = 0
               for lcm_file in sorted(glob.glob('drivers/misc/mediatek/lcm/*/*.c')):
                   with open(lcm_file, 'r') as f:
                       t = f.read()
-                  found = re.findall(r'params->dsi\.PLL_CLOCK\s*=\s*(\d+)\s*;', t)
-                  if len(found) != 1:
+                  pll = _one(r'params->dsi\.PLL_CLOCK\s*=\s*(\d+)\s*;', t)
+                  hsa = _one(r'params->dsi\.horizontal_sync_active\s*=\s*(\d+)\s*;', t)
+                  hbp = _one(r'params->dsi\.horizontal_backporch\s*=\s*(\d+)\s*;', t)
+                  hfp = _one(r'params->dsi\.horizontal_frontporch\s*=\s*(\d+)\s*;', t)
+                  wid = _one(r'#define\s+FRAME_WIDTH\s+\((\d+)\)', t)
+                  if None in (pll, hsa, hbp, hfp, wid):
                       continue
-                  old = int(found[0])
-                  new = int(round(old * OC_REFRESH_HZ / 60.0))
-                  t2 = re.sub(r'(params->dsi\.PLL_CLOCK\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % new, t)
+                  hbp_n = max(hbp - OC_H_TRIM, 20) if OC_H_TRIM else hbp
+                  hfp_n = max(hfp - OC_H_TRIM, 20) if OC_H_TRIM else hfp
+                  ratio = float(hsa + hbp_n + hfp_n + wid) / float(hsa + hbp + hfp + wid)
+                  new_pll = int(round(pll * (OC_REFRESH_HZ / 60.0) * ratio))
+                  assert new_pll <= 500, "DSI clock out of sane range"
+                  t2 = re.sub(r'(params->dsi\.PLL_CLOCK\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % new_pll, t)
+                  t2 = re.sub(r'(params->dsi\.horizontal_backporch\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % hbp_n, t2)
+                  t2 = re.sub(r'(params->dsi\.horizontal_frontporch\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % hfp_n, t2)
                   with open(lcm_file, 'w') as f:
                       f.write(t2)
-                  print("OK: %s PLL_CLOCK %d -> %d (target %.0f Hz)" % (lcm_file.split('/')[-2], old, new, OC_REFRESH_HZ))
+                  print("OK: %s PLL %d -> %d, hbp %d -> %d, hfp %d -> %d (target %g Hz)" % (
+                      lcm_file.split('/')[-2], pll, new_pll, hbp, hbp_n, hfp, hfp_n, OC_REFRESH_HZ))
                   done += 1
               if done == 0:
                   raise SystemExit("PATCH FAILED: no panel driver with PLL_CLOCK found")
-              # Tell Android the same rate: lcd_fps (fps x 100) feeds primary_display_init -> pgc->lcm_fps -> vsyncFPS
-              mtkfb_c = 'drivers/misc/mediatek/video/mt6765/videox/mtkfb.c'
-              patch_once(mtkfb_c,
+          else:
+              print("Display refresh left at stock (60 Hz)")
+
+          if OC_REFRESH_HZ != 60:
+              # Tell Android the same rate: lcd_fps (fps x 100) feeds primary_display_init -> pgc->lcm_fps
+              patch_once('drivers/misc/mediatek/video/mt6765/videox/mtkfb.c',
                   r'([ \t]*)primary_display_init\(\s*mtkfb_find_lcm_driver\(\)\s*,\s*lcd_fps\s*,\s*is_lcm_inited\s*\)\s*;',
                   r'\g<1>lcd_fps = %d;\n\g<1>primary_display_init(mtkfb_find_lcm_driver(), lcd_fps, is_lcm_inited);' % int(round(OC_REFRESH_HZ * 100)))
               # The display-config table Android reads takes its rate from primary_display_get_default_disp_fps(),
@@ -185,8 +212,6 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
                   r'(_default_disp_fps\s*=\s*_default_disp_fps\s*\?\s*_default_disp_fps\s*:\s*)6000(\s*;)',
                   r'\g<1>%d\g<2>' % int(round(OC_REFRESH_HZ * 100)))
-          else:
-              print("Display refresh left at stock (60 Hz)")
 
           # log-only: show any other hardcoded stock ceilings that might clamp the new clocks
           import subprocess
@@ -655,7 +680,7 @@ jobs:
             echo "# clean mode: no boot tunables" > ramdisk/init.madara.rc
           fi
 
-          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
+          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
@@ -663,6 +688,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: madara-b${{ github.run_number }}
-          name: madaraKernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz ${{ inputs.refresh_hz }})
+          name: madaraKernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }})
           files: "**/madaraKernel-*.zip"
           prerelease: true
