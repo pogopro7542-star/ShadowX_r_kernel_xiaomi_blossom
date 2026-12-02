@@ -11,14 +11,18 @@ on:
           - Vanilla
           - both
         default: RSKSU-SusFS
+      clean_mode:
+        description: Clean build - skip scheduler/wakelock patches, extra defconfig lines and boot tunables
+        type: boolean
+        default: false
       cpu_l_khz:
         description: CPU cpu0-3 top step in kHz (stock 2001000)
         type: string
-        default: '2300000'
+        default: '2001000'
       cpu_ll_khz:
         description: CPU cpu4-7 top step in kHz (stock 1500000)
         type: string
-        default: '1800000'
+        default: '1500000'
       cpu_volt:
         description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
         type: string
@@ -26,11 +30,15 @@ on:
       gpu_khz:
         description: GPU top step in kHz (stock 650000, max 950000)
         type: string
-        default: '920000'
+        default: '650000'
       gpu_volt:
         description: GPU top-step voltage, 10uV units (stock 80000)
         type: string
         default: '80000'
+      refresh_hz:
+        description: Display refresh target in Hz (60 = stock, max 75). Scales every panel's DSI clock.
+        type: string
+        default: '60'
 
 permissions:
   contents: write
@@ -66,6 +74,7 @@ jobs:
           OC_CPU_VOLT: ${{ inputs.cpu_volt }}
           OC_GPU_KHZ: ${{ inputs.gpu_khz }}
           OC_GPU_VOLT: ${{ inputs.gpu_volt }}
+          OC_REFRESH_HZ: ${{ inputs.refresh_hz }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -145,6 +154,30 @@ jobs:
           patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
           patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
 
+          # Display refresh: scale every panel driver's DSI clock. Refresh rate is linear in PLL_CLOCK.
+          import glob
+          OC_REFRESH_HZ = float(os.environ.get('OC_REFRESH_HZ', '60'))
+          assert 60 <= OC_REFRESH_HZ <= 75, "refresh_hz must be between 60 and 75"
+          if OC_REFRESH_HZ != 60:
+              done = 0
+              for lcm_file in sorted(glob.glob('drivers/misc/mediatek/lcm/*/*.c')):
+                  with open(lcm_file, 'r') as f:
+                      t = f.read()
+                  found = re.findall(r'params->dsi\.PLL_CLOCK\s*=\s*(\d+)\s*;', t)
+                  if len(found) != 1:
+                      continue
+                  old = int(found[0])
+                  new = int(round(old * OC_REFRESH_HZ / 60.0))
+                  t2 = re.sub(r'(params->dsi\.PLL_CLOCK\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % new, t)
+                  with open(lcm_file, 'w') as f:
+                      f.write(t2)
+                  print("OK: %s PLL_CLOCK %d -> %d (target %.0f Hz)" % (lcm_file.split('/')[-2], old, new, OC_REFRESH_HZ))
+                  done += 1
+              if done == 0:
+                  raise SystemExit("PATCH FAILED: no panel driver with PLL_CLOCK found")
+          else:
+              print("Display refresh left at stock (60 Hz)")
+
           # log-only: show any other hardcoded stock ceilings that might clamp the new clocks
           import subprocess
           scan = subprocess.run(
@@ -188,6 +221,12 @@ jobs:
                       f.write(w_new)
                   print("Patched Deep Sleep Wakelock Blocker in drivers/base/power/wakeup.c OK")
           EOF
+
+      - name: Clean mode - revert scheduler and wakelock patches
+        if: ${{ inputs.clean_mode }}
+        run: |
+          git checkout -- kernel/sched/features.h drivers/base/power/wakeup.c
+          git status --short | head -20
 
       - name: Setup Variant (${{ matrix.variant }})
         run: |
@@ -433,6 +472,7 @@ jobs:
           export KBUILD_BUILD_HOST="GitHubActions"
           export LOCALVERSION="+"
 
+          if [ "${{ inputs.clean_mode }}" != "true" ]; then
           # Tambahan Defconfig: Network BBR, NOOP I/O, Deep Sleep & Power Efficiency
           cat << 'EOF' >> arch/arm64/configs/blossom_defconfig
           CONFIG_TCP_CONG_ADVANCED=y
@@ -446,6 +486,7 @@ jobs:
           CONFIG_ENERGY_MODEL=y
           CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
           EOF
+          fi
 
           make -j$(nproc --all) O=out ARCH=arm64 blossom_defconfig
 
@@ -600,8 +641,11 @@ jobs:
               exec - root root -- /system/bin/mount --bind /overlay.d/madara_gps.conf /vendor/etc/gps.conf
           EOF
           chmod 0644 ramdisk/init.madara.rc
+          if [ "${{ inputs.clean_mode }}" == "true" ]; then
+            echo "# clean mode: no boot tunables" > ramdisk/init.madara.rc
+          fi
 
-          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-b${{ github.run_number }}-$(date +%Y%m%d).zip"
+          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
@@ -609,6 +653,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: madara-b${{ github.run_number }}
-          name: madaraKernel Blossom (Build #${{ github.run_number }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }})
+          name: madaraKernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz ${{ inputs.refresh_hz }})
           files: "**/madaraKernel-*.zip"
           prerelease: true
