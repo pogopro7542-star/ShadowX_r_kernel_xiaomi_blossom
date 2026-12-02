@@ -88,7 +88,7 @@ jobs:
           OC_CPU_LL_KHZ = 1900000   # cpu4-7 top step   (stock C62 = 1500000)
           OC_CPU_VOLT   = 113125    # CPU top-step volt, 10uV units (stock 111875, hard max 120000)
           OC_GPU_KHZ    = 950000    # GPU top step; the driver rejects anything above 950000
-          OC_GPU_VOLT   = 80625     # GPU top-step volt, 10uV units (stock seg3 = 80000)
+          OC_GPU_VOLT   = 80625     # GPU top-step volt, 10uV units (stock = 80000)
           # --------------------------------------------------------------------------
           assert OC_GPU_KHZ <= 950000, "GPU PLL code rejects > 950 MHz"
           assert OC_CPU_VOLT <= 120000, "MAX_VPROC_VOLT is 120000"
@@ -110,7 +110,9 @@ jobs:
           patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_LL_KHZ)
           patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_L_C62\s+)\d+',  r'\g<1>%d' % OC_CPU_VOLT)
           patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_VOLT)
-          patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
+          # Redmi 9A (Helio G25 / MT6762) boots GPU segment 2: top step 650000, and segment 2 reuses
+          # the segment 3 voltages, so the frequency goes in SEG2 and the voltage in SEG3_VOLT0.
+          patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
           patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
 
           # log-only: show any other hardcoded stock ceilings that might clamp the new clocks
