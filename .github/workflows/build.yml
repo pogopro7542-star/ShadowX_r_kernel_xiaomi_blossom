@@ -175,6 +175,11 @@ jobs:
                   done += 1
               if done == 0:
                   raise SystemExit("PATCH FAILED: no panel driver with PLL_CLOCK found")
+              # Tell Android the same rate: lcd_fps (fps x 100) feeds primary_display_init -> pgc->lcm_fps -> vsyncFPS
+              mtkfb_c = 'drivers/misc/mediatek/video/mt6765/videox/mtkfb.c'
+              patch_once(mtkfb_c,
+                  r'([ \t]*)primary_display_init\(\s*mtkfb_find_lcm_driver\(\)\s*,\s*lcd_fps\s*,\s*is_lcm_inited\s*\)\s*;',
+                  r'\g<1>lcd_fps = %d;\n\g<1>primary_display_init(mtkfb_find_lcm_driver(), lcd_fps, is_lcm_inited);' % int(round(OC_REFRESH_HZ * 100)))
           else:
               print("Display refresh left at stock (60 Hz)")
 
