@@ -11,6 +11,26 @@ on:
           - Vanilla
           - both
         default: RSKSU-SusFS
+      cpu_l_khz:
+        description: CPU cpu0-3 top step in kHz (stock 2001000)
+        type: string
+        default: '2300000'
+      cpu_ll_khz:
+        description: CPU cpu4-7 top step in kHz (stock 1500000)
+        type: string
+        default: '1800000'
+      cpu_volt:
+        description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
+        type: string
+        default: '111875'
+      gpu_khz:
+        description: GPU top step in kHz (stock 650000, max 950000)
+        type: string
+        default: '920000'
+      gpu_volt:
+        description: GPU top-step voltage, 10uV units (stock 80000)
+        type: string
+        default: '80000'
 
 permissions:
   contents: write
@@ -40,6 +60,12 @@ jobs:
           git clone --depth=1 https://github.com/kdrag0n/proton-clang.git clang
 
       - name: Apply Performance, GPU OC & Deep Sleep Patches
+        env:
+          OC_CPU_L_KHZ: ${{ inputs.cpu_l_khz }}
+          OC_CPU_LL_KHZ: ${{ inputs.cpu_ll_khz }}
+          OC_CPU_VOLT: ${{ inputs.cpu_volt }}
+          OC_GPU_KHZ: ${{ inputs.gpu_khz }}
+          OC_GPU_VOLT: ${{ inputs.gpu_volt }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -83,15 +109,19 @@ jobs:
                   f.write(feat_new)
 
           # 2+3. Overclock: exact edits. The build FAILS if a line is not found exactly once.
-          # ---- tune these ----------------------------------------------------------
-          OC_CPU_L_KHZ  = 2400000   # cpu0-3 top step   (stock C62 = 2001000)
-          OC_CPU_LL_KHZ = 1900000   # cpu4-7 top step   (stock C62 = 1500000)
-          OC_CPU_VOLT   = 113125    # CPU top-step volt, 10uV units (stock 111875, hard max 120000)
-          OC_GPU_KHZ    = 950000    # GPU top step; the driver rejects anything above 950000
-          OC_GPU_VOLT   = 80625     # GPU top-step volt, 10uV units (stock = 80000)
+          # ---- values come from the "Run workflow" form (defaults = stock) -----------
+          import os
+          OC_CPU_L_KHZ  = int(os.environ.get('OC_CPU_L_KHZ',  '2001000'))  # cpu0-3 top step (stock 2001000)
+          OC_CPU_LL_KHZ = int(os.environ.get('OC_CPU_LL_KHZ', '1500000'))  # cpu4-7 top step (stock 1500000)
+          OC_CPU_VOLT   = int(os.environ.get('OC_CPU_VOLT',   '111875'))   # 10uV units (stock 111875, hard max 120000)
+          OC_GPU_KHZ    = int(os.environ.get('OC_GPU_KHZ',    '650000'))   # GPU top step (stock 650000, driver max 950000)
+          OC_GPU_VOLT   = int(os.environ.get('OC_GPU_VOLT',   '80000'))    # 10uV units (stock 80000)
+          print("Requested: CPU L %d / LL %d kHz @ %d, GPU %d kHz @ %d" % (OC_CPU_L_KHZ, OC_CPU_LL_KHZ, OC_CPU_VOLT, OC_GPU_KHZ, OC_GPU_VOLT))
           # --------------------------------------------------------------------------
           assert OC_GPU_KHZ <= 950000, "GPU PLL code rejects > 950 MHz"
           assert OC_CPU_VOLT <= 120000, "MAX_VPROC_VOLT is 120000"
+          assert OC_CPU_L_KHZ <= 2600000 and OC_CPU_LL_KHZ <= 2100000, "CPU clock out of sane range"
+          assert OC_GPU_VOLT <= 90000, "GPU volt out of sane range"
 
           def patch_once(path, pattern, repl):
               with open(path, 'r') as f:
@@ -571,7 +601,7 @@ jobs:
           EOF
           chmod 0644 ramdisk/init.madara.rc
 
-          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-$(date +%Y%m%d).zip"
+          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-b${{ github.run_number }}-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
@@ -579,6 +609,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: madara-b${{ github.run_number }}
-          name: madaraKernel Blossom (Build #${{ github.run_number }})
+          name: madaraKernel Blossom (Build #${{ github.run_number }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }})
           files: "**/madaraKernel-*.zip"
           prerelease: true
