@@ -1,3 +1,125 @@
+# ShadowX Kernel — Redmi 9A (blossom)
+
+A custom kernel for the Xiaomi Redmi 9A (**blossom**) that adds display overclocking and higher refresh-rate support.
+
+## Features
+
+- **Display overclocking** for smoother performance
+- Increased display refresh rate
+- Optimized kernel settings for the Redmi 9A
+
+## Supported Device
+
+- **Xiaomi Redmi 9A**
+- Codename: `blossom`
+
+## Warning
+
+Display overclocking may:
+
+- Increase battery consumption
+- Generate additional heat
+- Reduce display lifespan
+- Cause flickering, instability, or reboot loops
+- Potentially damage the device
+
+Use at your own risk. Back up your data before flashing.
+
+## Installation
+
+Flash through a compatible custom recovery such as TWRP or OrangeFox.
+
+1. Back up your current boot and data.
+2. Download the kernel ZIP.
+3. Boot into recovery.
+4. Flash the kernel package.
+5. Reboot the device.
+
+## Requirements
+
+- Unlocked bootloader
+- Custom recovery
+- Compatible Android/MIUI ROM
+- Redmi 9A (blossom)
+
+## Credits
+
+Thanks to all kernel developers, Xiaomi community members, and testers who contributed to the Redmi 9A kernel project.
+
+## Disclaimer
+
+This project is not affiliated with or endorsed by Xiaomi. Flashing custom kernels may void your warranty and can brick or destabilize your device.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 Linux kernel
 ============
 
