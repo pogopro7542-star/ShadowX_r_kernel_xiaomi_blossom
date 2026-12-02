@@ -1,141 +1,33 @@
-# ShadowX Kernel — Redmi 9A (blossom)
+# ShadowX Kernel for Xiaomi Redmi 9A
 
-A custom kernel for the Xiaomi Redmi 9A (**blossom**) that adds display overclocking and higher refresh-rate support.
+Custom kernel source for the Xiaomi Redmi 9A (**codename: `blossom`**).
 
-## Features
+> **Warning:** Flashing a kernel can prevent your phone from booting, erase data, or damage your device. Display overclocking may cause flickering, overheating, increased battery drain, or reduced display lifespan. Proceed only if you understand the risks and have a recovery plan.
 
-- **Display overclocking** for smoother performance
-- Increased display refresh rate
-- Optimized kernel settings for the Redmi 9A
+## Device support
 
-## Supported Device
+- **Device:** Xiaomi Redmi 9A
+- **Codename:** `blossom`
+- **Compatibility:** Use only a build explicitly made for your exact device and ROM. Compatibility with other devices or ROMs is not guaranteed.
 
-- **Xiaomi Redmi 9A**
-- Codename: `blossom`
+## About
 
-## Warning
-
-Display overclocking may:
-
-- Increase battery consumption
-- Generate additional heat
-- Reduce display lifespan
-- Cause flickering, instability, or reboot loops
-- Potentially damage the device
-
-Use at your own risk. Back up your data before flashing.
+This repository contains Linux kernel source customized for the Redmi 9A. It is intended for experienced Android users and developers. Features and stability depend on the specific source revision and build; consult the release notes for the build you plan to use.
 
 ## Installation
 
-Flash through a compatible custom recovery such as TWRP or OrangeFox.
+There is no universal installation method for every build. Follow the instructions provided with the exact release package, and verify that it is intended for the Redmi 9A (`blossom`) and your ROM before flashing.
 
-1. Back up your current boot and data.
-2. Download the kernel ZIP.
-3. Boot into recovery.
-4. Flash the kernel package.
-5. Reboot the device.
+Before installing:
 
-## Requirements
-
-- Unlocked bootloader
-- Custom recovery
-- Compatible Android/MIUI ROM
-- Redmi 9A (blossom)
-
-## Credits
-
-Thanks to all kernel developers, Xiaomi community members, and testers who contributed to the Redmi 9A kernel project.
+1. Back up your data and current boot image.
+2. Make sure you can restore a known-good boot image or ROM.
+3. Do not flash a package intended for a different device.
 
 ## Disclaimer
 
-This project is not affiliated with or endorsed by Xiaomi. Flashing custom kernels may void your warranty and can brick or destabilize your device.
+This is an independent community project and is not affiliated with or endorsed by Xiaomi. You are responsible for any consequences of building or flashing this kernel. No warranty is provided.
 
+## Credits
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Linux kernel
-============
-
-There are several guides for kernel developers and users. These guides can
-be rendered in a number of formats, like HTML and PDF. Please read
-Documentation/admin-guide/README.rst first.
-
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.  The formatted documentation can also be read online at:
-
-    https://www.kernel.org/doc/html/latest/
-
-There are various text files in the Documentation/ subdirectory,
-several of them using the Restructured Text markup notation.
-See Documentation/00-INDEX for a list of what is contained in each file.
-
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+Thanks to the Linux kernel developers and the Android and Xiaomi communities whose work makes projects like this possible.
