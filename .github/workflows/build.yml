@@ -1,4 +1,4 @@
-name: Build ShadowXKernel Blossom (custom OC)
+name: Build ShadowX Kernel Blossom (custom OC)
 
 on:
   workflow_dispatch:
@@ -43,6 +43,14 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      boot_cycle:
+        description: Turn the screen off and on once after boot so a changed refresh rate applies by itself
+        type: choice
+        options:
+          - none
+          - fb_blank
+          - keyevent
+        default: none
 
 permissions:
   contents: write
@@ -503,9 +511,11 @@ jobs:
           export PATH="$PWD/clang/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
-          export KBUILD_BUILD_USER="ZexxaDev"
+          export KBUILD_BUILD_USER="ShadowX"
           export KBUILD_BUILD_HOST="GitHubActions"
           export LOCALVERSION="+"
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-ShadowXKernel"/' arch/arm64/configs/blossom_defconfig
+          grep -n "^CONFIG_LOCALVERSION" arch/arm64/configs/blossom_defconfig
 
           if [ "${{ inputs.clean_mode }}" != "true" ]; then
           # Tambahan Defconfig: Network BBR, NOOP I/O, Deep Sleep & Power Efficiency
@@ -573,7 +583,7 @@ jobs:
 
           ### AnyKernel setup
           properties() { '
-          kernel.string=madaraKernel 4.19.325 (${{ matrix.variant }}) by @zexxadev
+          kernel.string=ShadowX Kernel 4.19.325 (${{ matrix.variant }}) - based on madaraKernel by @zexxadev
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -680,14 +690,27 @@ jobs:
             echo "# clean mode: no boot tunables" > ramdisk/init.madara.rc
           fi
 
-          ZIP_NAME="madaraKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
+          if [ "${{ inputs.boot_cycle }}" == "fb_blank" ]; then
+          cat << 'EOF' >> ramdisk/init.madara.rc
+          on property:sys.boot_completed=1
+              exec_background - root root -- /system/bin/sh -c "sleep 8; echo 1 > /sys/class/graphics/fb0/blank; sleep 2; echo 0 > /sys/class/graphics/fb0/blank"
+          EOF
+          fi
+          if [ "${{ inputs.boot_cycle }}" == "keyevent" ]; then
+          cat << 'EOF' >> ramdisk/init.madara.rc
+          on property:sys.boot_completed=1
+              exec_background u:r:su:s0 root root -- /system/bin/sh -c "sleep 8; /system/bin/input keyevent 223; sleep 2; /system/bin/input keyevent 224"
+          EOF
+          fi
+
+          ZIP_NAME="ShadowXKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: madara-b${{ github.run_number }}
-          name: madaraKernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }})
-          files: "**/madaraKernel-*.zip"
+          tag_name: shadowx-b${{ github.run_number }}
+          name: ShadowX Kernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }})
+          files: "**/ShadowXKernel-*.zip"
           prerelease: true
