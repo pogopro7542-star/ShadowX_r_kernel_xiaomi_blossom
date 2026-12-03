@@ -43,6 +43,10 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      force_panel_init:
+        description: Experimental - kernel re-initializes the panel at boot so the new refresh rate applies without a screen off/on
+        type: boolean
+        default: false
       debug_fps_log:
         description: Debug - make the kernel log the refresh rate it reports (dmesg | grep ShadowX)
         type: boolean
@@ -94,6 +98,7 @@ jobs:
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
+          OC_FORCE_PANEL_INIT: ${{ inputs.force_panel_init }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -225,6 +230,13 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
                   r'(_default_disp_fps\s*=\s*_default_disp_fps\s*\?\s*_default_disp_fps\s*:\s*)6000(\s*;)',
                   r'\g<1>%d\g<2>' % int(round(OC_REFRESH_HZ * 100)))
+
+          # Optional: make the kernel initialize the panel itself at boot (like a screen-on) instead of trusting the
+          # bootloader's setup, so the new DSI clock applies without a manual screen off/on.
+          if os.environ.get('OC_FORCE_PANEL_INIT', 'false') == 'true':
+              patch_once('drivers/misc/mediatek/video/mt6765/videox/mtkfb.c',
+                  r'([ \t]*)primary_display_init\(\s*mtkfb_find_lcm_driver\(\)\s*,\s*lcd_fps\s*,\s*is_lcm_inited\s*\)\s*;',
+                  r'\g<1>is_lcm_inited = 0;\n\g<1>primary_display_init(mtkfb_find_lcm_driver(), lcd_fps, is_lcm_inited);')
 
           # Optional debug: make the kernel print what it reports to the display library (read with: dmesg | grep ShadowX)
           if os.environ.get('OC_FPS_LOG', 'false') == 'true':
