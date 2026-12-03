@@ -43,6 +43,10 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      debug_fps_log:
+        description: Debug - make the kernel log the refresh rate it reports (dmesg | grep ShadowX)
+        type: boolean
+        default: false
       boot_cycle:
         description: Turn the screen off and on once after boot so a changed refresh rate applies by itself
         type: choice
@@ -89,6 +93,7 @@ jobs:
           OC_GPU_VOLT: ${{ inputs.gpu_volt }}
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
+          OC_FPS_LOG: ${{ inputs.debug_fps_log }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -220,6 +225,25 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
                   r'(_default_disp_fps\s*=\s*_default_disp_fps\s*\?\s*_default_disp_fps\s*:\s*)6000(\s*;)',
                   r'\g<1>%d\g<2>' % int(round(OC_REFRESH_HZ * 100)))
+
+          # Optional debug: make the kernel print what it reports to the display library (read with: dmesg | grep ShadowX)
+          if os.environ.get('OC_FPS_LOG', 'false') == 'true':
+              def insert_text(path, anchor_text, new_text, before=False):
+                  with open(path, 'r') as f:
+                      t = f.read()
+                  if t.count(anchor_text) != 1:
+                      raise SystemExit("DEBUG PATCH FAILED: %r found %d times in %s" % (anchor_text, t.count(anchor_text), path))
+                  t = t.replace(anchor_text, (new_text + anchor_text) if before else (anchor_text + new_text))
+                  with open(path, 'w') as f:
+                      f.write(t)
+                  print("OK: debug log added near:", anchor_text)
+              pd_c = 'drivers/misc/mediatek/video/mt6765/videox/primary_display.c'
+              insert_text(pd_c, 'pgc->lcm_fps = lcm_fps;',
+                  '\n\tpr_err("[ShadowX] init: lcm_fps=%u\\n", lcm_fps);')
+              insert_text(pd_c, 'dispif_info->vsyncFPS = pgc->lcm_fps;',
+                  '\n\tpr_err_ratelimited("[ShadowX] session info: vsyncFPS=%u lcm_fps=%u\\n", dispif_info->vsyncFPS, pgc->lcm_fps);')
+              insert_text(pd_c, 'return _default_disp_fps;',
+                  'pr_err_ratelimited("[ShadowX] default_disp_fps=%u\\n", _default_disp_fps);\n\t', before=True)
 
           # log-only: show any other hardcoded stock ceilings that might clamp the new clocks
           import subprocess
