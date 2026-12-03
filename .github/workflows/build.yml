@@ -43,6 +43,10 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      gpu_postdiv2_test:
+        description: Experiment - lets /proc/gpufreq/gpufreq_fixed_freq_volt test GPU clocks of 750 MHz and above (table unchanged)
+        type: boolean
+        default: false
       force_panel_init:
         description: Experimental - kernel re-initializes the panel at boot so the new refresh rate applies without a screen off/on
         type: boolean
@@ -99,6 +103,7 @@ jobs:
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
           OC_FORCE_PANEL_INIT: ${{ inputs.force_panel_init }}
+          OC_GPU_POSTDIV2_TEST: ${{ inputs.gpu_postdiv2_test }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -237,6 +242,18 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/mtkfb.c',
                   r'([ \t]*)primary_display_init\(\s*mtkfb_find_lcm_driver\(\)\s*,\s*lcd_fps\s*,\s*is_lcm_inited\s*\)\s*;',
                   r'\g<1>is_lcm_inited = 0;\n\g<1>primary_display_init(mtkfb_find_lcm_driver(), lcd_fps, is_lcm_inited);')
+
+          # Experiment: allow GPU clocks above 750 MHz through post divider 2 (VCO 1.5-1.9 GHz instead of 2.8+ GHz).
+          # The normal OPP table is NOT changed, so nothing uses this unless you write a frequency >= 750000 to
+          # /proc/gpufreq/gpufreq_fixed_freq_volt by hand.
+          if os.environ.get('OC_GPU_POSTDIV2_TEST', 'false') == 'true':
+              core_c = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c'
+              patch_once(core_c,
+                  r'(if \(freq < 375000\)\s*post_divider_power = POST_DIV8;)',
+                  r'\g<1>\n\n\t/* ShadowX experiment: output above 750 MHz via post divider 2 */\n\tif (freq >= 750000)\n\t\tpost_divider_power = POST_DIV2;')
+              patch_once(core_c,
+                  r'(\(freq_khz >= POST_DIV_16_MIN_FREQ\) &&\s*\(freq_khz <= )POST_DIV_4_MAX_FREQ(\))',
+                  r'\g<1>POST_DIV_2_MAX_FREQ\g<2>')
 
           # Optional debug: make the kernel print what it reports to the display library (read with: dmesg | grep ShadowX)
           if os.environ.get('OC_FPS_LOG', 'false') == 'true':
