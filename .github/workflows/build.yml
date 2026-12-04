@@ -23,6 +23,10 @@ on:
         description: CPU cpu4-7 top step in kHz (stock 1500000)
         type: string
         default: '1500000'
+      cpu_pairs:
+        description: "CPU clock pairs in MHz as LLLLllll, comma list builds one zip each, e.g. 23001800,24001900 (0 = use the L/LL fields above)"
+        type: string
+        default: '0'
       cpu_volt:
         description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
         type: string
@@ -69,11 +73,12 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.variant }}, ${{ matrix.refresh }} Hz)
+    name: Build (${{ matrix.variant }}, ${{ matrix.refresh }} Hz, cpu ${{ matrix.cpu }})
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
+        cpu: ${{ fromJSON(format('[{0}]', inputs.cpu_pairs)) }}
         refresh: ${{ fromJSON(format('[{0}]', inputs.refresh_hz)) }}
         variant: ${{ fromJSON(inputs.variant == 'both' && '["Vanilla","RSKSU-SusFS"]' || format('["{0}"]', inputs.variant)) }}
 
@@ -94,6 +99,7 @@ jobs:
 
       - name: Apply Performance, GPU OC & Deep Sleep Patches
         env:
+          OC_CPU_PAIR: ${{ matrix.cpu }}
           OC_CPU_L_KHZ: ${{ inputs.cpu_l_khz }}
           OC_CPU_LL_KHZ: ${{ inputs.cpu_ll_khz }}
           OC_CPU_VOLT: ${{ inputs.cpu_volt }}
@@ -154,6 +160,11 @@ jobs:
           OC_CPU_VOLT   = int(os.environ.get('OC_CPU_VOLT',   '111875'))   # 10uV units (stock 111875, hard max 120000)
           OC_GPU_KHZ    = int(os.environ.get('OC_GPU_KHZ',    '650000'))   # GPU top step (stock 650000, driver max 950000)
           OC_GPU_VOLT   = int(os.environ.get('OC_GPU_VOLT',   '80000'))    # 10uV units (stock 80000)
+          # cpu_pairs entry LLLLllll (MHz): 24001900 = L cluster 2400 MHz, LL cluster 1900 MHz; 0 = use the single fields
+          _pair = int(os.environ.get('OC_CPU_PAIR', '0') or 0)
+          if _pair:
+              OC_CPU_L_KHZ = (_pair // 10000) * 1000
+              OC_CPU_LL_KHZ = (_pair % 10000) * 1000
           print("Requested: CPU L %d / LL %d kHz @ %d, GPU %d kHz @ %d" % (OC_CPU_L_KHZ, OC_CPU_LL_KHZ, OC_CPU_VOLT, OC_GPU_KHZ, OC_GPU_VOLT))
           # --------------------------------------------------------------------------
           assert OC_GPU_KHZ <= 950000, "GPU PLL code rejects > 950 MHz"
@@ -756,7 +767,7 @@ jobs:
           EOF
           fi
 
-          ZIP_NAME="ShadowXKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
+          ZIP_NAME="ShadowXKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-cpu${{ matrix.cpu }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
