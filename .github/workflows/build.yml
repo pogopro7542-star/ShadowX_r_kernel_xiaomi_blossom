@@ -247,21 +247,32 @@ jobs:
                               print("... (cut)")
                               break
           import subprocess
-          dump_lines(cpu_tbl, r'^(?!\s*#define\s+CPU_DVFS_(FREQ|VOLT)\d*_).*\S', cap=150)
-          print("==== other CPU files that use the C62 / FREQ0 names ====")
-          _cs = subprocess.run(['grep', '-rnE', r'C62|FREQ0|##|_FREQ\(', 'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765',
-                                '--include=*.c', '--include=*.h'], capture_output=True, text=True).stdout.splitlines()
-          _cs = [l for l in _cs if not re.search(r'#define\s+CPU_DVFS_(FREQ|VOLT)\d', l)]
-          print("\n".join(_cs[:80]) if _cs else "(none)")
 
           # Stock top steps stay in the tables; a custom clock becomes an extra row above them.
           # Redmi 9A boots GPU segment 2, top step 650000 (stock row kept).
           if want_row(OC_GPU_KHZ, 650000, "GPU"):
               insert_gpu_row('drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c', OC_GPU_KHZ, OC_GPU_VOLT)
-          if want_row(OC_CPU_L_KHZ, 2001000, "CPU L"):
-              insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_L_C62', OC_CPU_L_KHZ, OC_CPU_VOLT, "L cluster")
-          if want_row(OC_CPU_LL_KHZ, 1500000, "CPU LL"):
-              insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_LL_C62', OC_CPU_LL_KHZ, OC_CPU_VOLT, "LL cluster")
+          def cpu_custom_step(cl, khz, stock_khz):
+              # The CPU tables are fixed at 16 rows (NR_FREQ = 16, the pv tables are sized for it), so a 17th row is not
+              # possible. The custom clock becomes the new top step (FREQ0), the stock top step moves down into FREQ1
+              # (replacing the almost identical 2nd step) and keeps its own stock voltage. All other steps stay as they are.
+              if not want_row(khz, stock_khz, "CPU " + cl):
+                  return
+              with open(cpu_tbl, 'r') as f:
+                  t = f.read()
+              mf = re.search(r'#define\s+CPU_DVFS_FREQ0_%s_C62\s+(\d+)' % cl, t)
+              mv = re.search(r'#define\s+CPU_DVFS_VOLT0_VPROC_%s_C62\s+(\d+)' % cl, t)
+              if not (mf and mv):
+                  raise SystemExit("PATCH FAILED: stock FREQ0/VOLT0 defines for %s not found" % cl)
+              stock_f, stock_v = mf.group(1), mv.group(1)
+              print("CPU %s: stock top step %s kHz @ %s moves to step 2, custom %d kHz @ %d becomes step 1" % (cl, stock_f, stock_v, khz, OC_CPU_VOLT))
+              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ1_%s_C62\s+)\d+' % cl, r'\g<1>' + stock_f)
+              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT1_VPROC_%s_C62\s+)\d+' % cl, r'\g<1>' + stock_v)
+              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_%s_C62\s+)\d+' % cl, r'\g<1>%d' % khz)
+              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_%s_C62\s+)\d+' % cl, r'\g<1>%d' % OC_CPU_VOLT)
+
+          cpu_custom_step("L", OC_CPU_L_KHZ, 2001000)
+          cpu_custom_step("LL", OC_CPU_LL_KHZ, 1500000)
 
           # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
           # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
