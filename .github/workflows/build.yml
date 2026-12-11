@@ -16,11 +16,11 @@ on:
         type: boolean
         default: false
       cpu_l_khz:
-        description: CPU cpu0-3 top step in kHz (stock 2001000)
+        description: CPU cpu0-3 custom clock in kHz, added as a NEW top table row, stock row kept (stock 2001000 = no row added)
         type: string
         default: '2001000'
       cpu_ll_khz:
-        description: CPU cpu4-7 top step in kHz (stock 1500000)
+        description: CPU cpu4-7 custom clock in kHz, added as a NEW top table row, stock row kept (stock 1500000 = no row added)
         type: string
         default: '1500000'
       cpu_pairs:
@@ -28,15 +28,15 @@ on:
         type: string
         default: '0'
       cpu_volt:
-        description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
+        description: Voltage of the new CPU row, 10uV units (stock 111875, max 120000)
         type: string
         default: '111875'
       gpu_khz:
-        description: GPU top step in kHz (stock 650000, max 950000)
+        description: GPU custom clock in kHz, added as a NEW top table row, 650 MHz row kept (650000 = no row added, max 950000)
         type: string
         default: '650000'
       gpu_volt:
-        description: GPU top-step voltage, 10uV units (stock 80000)
+        description: Voltage of the new GPU row, 10uV units (stock 80000)
         type: string
         default: '80000'
       refresh_hz:
@@ -185,14 +185,42 @@ jobs:
           cpu_tbl = 'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/mtk_cpufreq_opp_table.h'
           gpu_hdr = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.h'
 
-          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_L_C62\s+)\d+',  r'\g<1>%d' % OC_CPU_L_KHZ)
-          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_LL_KHZ)
-          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_L_C62\s+)\d+',  r'\g<1>%d' % OC_CPU_VOLT)
-          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_VOLT)
-          # Redmi 9A (Helio G25 / MT6762) boots GPU segment 2: top step 650000, and segment 2 reuses
-          # the segment 3 voltages, so the frequency goes in SEG2 and the voltage in SEG3_VOLT0.
-          patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
-          patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
+          def insert_row(path, macro, freq, volt, label):
+              # Adds a NEW OPP row directly above the stock top row. The stock row (and its #define) stays untouched.
+              with open(path, 'r') as f:
+                  txt = f.read()
+              rx = re.compile(r'^([ \t]*)(\w+)\(\s*' + macro + r'\b\s*,\s*(\w+)(.*)$', re.M)
+              n = len(rx.findall(txt))
+              if n == 0:
+                  print("---- lines mentioning %s in %s ----" % (macro, path))
+                  for l in txt.splitlines():
+                      if macro in l:
+                          print(l)
+                  raise SystemExit("PATCH FAILED: no table row using %s in %s (see lines above)" % (macro, path))
+              def mk(m):
+                  return "%s/* ShadowX custom %s */\n%s%s(%d, %d%s\n%s" % (
+                      m.group(1), label, m.group(1), m.group(2), freq, volt, m.group(4), m.group(0))
+              new = rx.sub(mk, txt)
+              with open(path, 'w') as f:
+                  f.write(new)
+              print("OK: %s -> new top row %d kHz @ %d added above %s (%d table(s))" % (path.split('/')[-1], freq, volt, macro, n))
+
+          def want_row(new, stock, name):
+              if new == stock:
+                  print("%s = stock (%d), no new row added" % (name, stock))
+                  return False
+              if new < stock:
+                  raise SystemExit("%s %d is below stock %d: a new TOP row must be higher than stock" % (name, new, stock))
+              return True
+
+          # Stock top steps stay in the tables; a custom clock becomes an extra row above them.
+          if want_row(OC_CPU_L_KHZ, 2001000, "CPU L"):
+              insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_L_C62', OC_CPU_L_KHZ, OC_CPU_VOLT, "L cluster")
+          if want_row(OC_CPU_LL_KHZ, 1500000, "CPU LL"):
+              insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_LL_C62', OC_CPU_LL_KHZ, OC_CPU_VOLT, "LL cluster")
+          # Redmi 9A boots GPU segment 2, top step 650000 (stock row kept).
+          if want_row(OC_GPU_KHZ, 650000, "GPU"):
+              insert_row(gpu_hdr, 'SEG2_GPU_DVFS_FREQ0', OC_GPU_KHZ, OC_GPU_VOLT, "GPU")
 
           # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
           # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
@@ -292,6 +320,13 @@ jobs:
                'drivers/misc/mediatek/base/power/ppm_v3/src/mach/mt6765',
                'drivers/gpu/mediatek/ged/src/ged_dvfs.c'],
               capture_output=True, text=True).stdout
+          size_scan = subprocess.run(
+              ['grep', '-rnE', 'NR_FREQ|NR_OPP|OPP_NUM',
+               'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765',
+               'drivers/gpu/mediatek/gpufreq/mt6765'],
+              capture_output=True, text=True).stdout
+          print("---- table size defines (informational, a new row may need +1 here) ----")
+          print("\n".join(size_scan.splitlines()[:40]) if size_scan else "(none found)")
           print("---- possible leftover clamps (informational) ----")
           print(scan if scan else "(none found)")
 
@@ -360,421 +395,4 @@ jobs:
 
             ls -lh "$SUSFS_PATCH"
 
-            # 3. Filter patch SUSFS
-            echo "Filtering SUSFS patch..."
-            python3 - "$SUSFS_PATCH" << 'PY'
-          import re
-          import sys
-          import subprocess
-
-          patch_file = sys.argv[1]
-
-          with open(patch_file, "r", encoding="utf-8", errors="replace") as f:
-              patch_text = f.read()
-
-          chunks = re.split(r"(?=^diff --git )", patch_text, flags=re.MULTILINE)
-
-          filtered_chunks = []
-          excluded_cmdline = False
-          excluded_mount = False
-
-          for chunk in chunks:
-              if not chunk.strip():
-                  continue
-
-              lines = chunk.splitlines(keepends=True)
-              first_line = lines[0].strip()
-
-              if re.match(r"^diff --git a/fs/proc/cmdline\.c b/fs/proc/cmdline\.c$", first_line):
-                  excluded_cmdline = True
-                  print("Excluded: fs/proc/cmdline.c")
-                  continue
-
-              if re.match(r"^diff --git a/fs/namespace\.c b/fs/namespace\.c$", first_line):
-                  output = []
-                  skip_hunk = False
-
-                  for line in lines:
-                      if line.startswith("@@ "):
-                          skip_hunk = ("vfs_create_mount" in line)
-                          if skip_hunk:
-                              excluded_mount = True
-                              print("Excluded incompatible hunk: fs/namespace.c / vfs_create_mount")
-
-                      if not skip_hunk:
-                          output.append(line)
-
-                  filtered_chunks.append("".join(output))
-              else:
-                  filtered_chunks.append(chunk)
-
-          if not excluded_cmdline:
-              sys.exit("ERROR: Hunk fs/proc/cmdline.c tidak ditemukan.")
-
-          if not excluded_mount:
-              sys.exit("ERROR: Hunk vfs_create_mount tidak ditemukan. Periksa versi patch SUSFS.")
-
-          filtered_patch = "\n".join(filtered_chunks)
-
-          if not filtered_patch.strip():
-              sys.exit("ERROR: Patch SUSFS kosong setelah filtering.")
-
-          result = subprocess.run(
-              ["patch", "-p1", "--no-backup-if-mismatch", "-F3"],
-              input=filtered_patch,
-              text=True
-          )
-
-          if result.returncode != 0:
-              sys.exit("ERROR: Penerapan patch SUSFS gagal. Periksa file .rej.")
-
-          print("SUSFS patch applied successfully.")
-          PY
-
-            # 4. Tampilkan file reject jika ada
-            if find . -name "*.rej" -not -path "./susfs419/*" | grep -q .; then
-              echo "=== PERINGATAN: DITEMUKAN FILE .REJ ==="
-              find . -name "*.rej" -not -path "./susfs419/*" -exec head -n 80 {} +
-              echo "ERROR: Ada patch yang ditolak."
-              exit 1
-            fi
-
-            # 5. Validasi file SUSFS
-            for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
-              if [ ! -f "$f" ]; then
-                echo "ERROR: $f tidak ditemukan setelah patch SUSFS"
-                exit 1
-              fi
-              echo "OK: $f ditemukan"
-            done
-
-            # 6. Check required SUSFS constants
-            for c in \
-              CMD_SUSFS_ADD_SUS_PATH_LOOP \
-              CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS \
-              CMD_SUSFS_ADD_SUS_MAP \
-              CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING; do
-              grep -q "$c" include/linux/susfs_def.h || {
-                echo "ERROR: $c tidak ditemukan di susfs_def.h"
-                exit 1
-              }
-            done
-            echo "susfs_def.h: semua CMD_SUSFS_* ditemukan"
-
-            # 7. Ensure susfs.o is compiled
-            if ! grep -q "susfs.o" fs/Makefile; then
-              echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
-              echo "Menambahkan susfs.o ke fs/Makefile"
-            fi
-
-            # 8. Check inline hooks
-            echo "=== CEK HOOK SUSFS INLINE ==="
-            for pair in \
-              "kernel/sys.c:ksu_handle_setresuid" \
-              "fs/exec.c:ksu_handle_execveat" \
-              "fs/open.c:ksu_handle_faccessat" \
-              "fs/read_write.c:ksu_handle_sys_read" \
-              "fs/stat.c:ksu_handle_stat" \
-              "fs/stat.c:ksu_handle_vfs_fstat" \
-              "kernel/reboot.c:ksu_handle_sys_reboot" \
-              "drivers/input/input.c:ksu_handle_input_handle_event"; do
-              f="${pair%%:*}"
-              h="${pair##*:}"
-              if grep -q "$h" "$f"; then
-                echo "OK    $h ($f)"
-              else
-                echo "MISS  $h ($f)"
-              fi
-            done
-
-            # 9. Compatibility patch for Linux 4.19
-            python3 - << 'EOF'
-          import os
-          import re
-
-          pkg_obs = 'drivers/kernelsu/manager/pkg_observer.c'
-          if os.path.exists(pkg_obs):
-              with open(pkg_obs, 'r') as f:
-                  code = f.read()
-
-              code = code.replace('TWA_RESUME', 'true')
-
-              if '.handle_inode_event' in code:
-                  wrapper = (
-                      'static int ksu_handle_event_419(struct fsnotify_group *group, struct inode *inode, '
-                      'u32 mask, const void *data, int data_type, const unsigned char *file_name, '
-                      'u32 cookie, struct fsnotify_iter_info *iter_info)\n'
-                      '{\n'
-                      '\tstruct qstr qname = { .name = file_name, .len = file_name ? strlen(file_name) : 0 };\n'
-                      '\treturn ksu_handle_inode_event(NULL, mask, inode, inode, file_name ? &qname : NULL, cookie);\n'
-                      '}\n\n'
-                      'static const struct fsnotify_ops'
-                  )
-                  code = code.replace('static const struct fsnotify_ops', wrapper, 1)
-                  code = re.sub(
-                      r'\.handle_inode_event\s*=\s*ksu_handle_inode_event',
-                      '.handle_event = ksu_handle_event_419',
-                      code
-                  )
-
-              with open(pkg_obs, 'w') as f:
-                  f.write(code)
-              print("Patched pkg_observer.c for Linux 4.19 OK")
-          EOF
-
-            # 9b. Fix implicit declaration of filename_lookup di fs/open.c & fs/stat.c (SUSFS)
-            python3 - << 'EOF'
-          import re
-
-          with open('fs/namei.c', 'r') as f:
-              namei = f.read()
-          namei_new, n = re.subn(r'\bstatic\s+(int\s+filename_lookup\s*\()', r'\1', namei)
-          if n:
-              with open('fs/namei.c', 'w') as f:
-                  f.write(namei_new)
-              print("Removed static from filename_lookup in fs/namei.c OK")
-
-          decl = (
-              '\nextern int filename_lookup(int dfd, struct filename *name, '
-              'unsigned flags, struct path *path, struct path *root);\n'
-          )
-          for target in ['fs/open.c', 'fs/stat.c']:
-              with open(target, 'r') as f:
-                  code = f.read()
-              if 'extern int filename_lookup(' not in code:
-                  includes = list(re.finditer(r'^#include\s+[<"].*?[>"]', code, flags=re.MULTILINE))
-                  last_inc_end = includes[-1].end()
-                  code = code[:last_inc_end] + decl + code[last_inc_end:]
-                  with open(target, 'w') as f:
-                      f.write(code)
-                  print(f"Added filename_lookup declaration after includes in {target} OK")
-          EOF
-
-            # 10. Enable KSU + SUSFS configuration
-            cat << 'EOF' >> arch/arm64/configs/blossom_defconfig
-          CONFIG_OVERLAY_FS=y
-          CONFIG_KSU=y
-          # CONFIG_KSU_MANUAL_HOOK is not set
-          # CONFIG_KSU_TRACEPOINT_HOOK is not set
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          # CONFIG_KSU_SUSFS_SUS_MOUNT is not set
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          # CONFIG_KPROBES is not set
-          EOF
-
-          fi
-
-      - name: Build Kernel
-        run: |
-          export PATH="$PWD/clang/bin:$PATH"
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export KBUILD_BUILD_USER="ShadowX"
-          export KBUILD_BUILD_HOST="GitHubActions"
-          export LOCALVERSION="+"
-          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-ShadowXKernel"/' arch/arm64/configs/blossom_defconfig
-          grep -n "^CONFIG_LOCALVERSION" arch/arm64/configs/blossom_defconfig
-
-          if [ "${{ inputs.clean_mode }}" != "true" ]; then
-          # Tambahan Defconfig: Network BBR, NOOP I/O, Deep Sleep & Power Efficiency
-          cat << 'EOF' >> arch/arm64/configs/blossom_defconfig
-          CONFIG_TCP_CONG_ADVANCED=y
-          CONFIG_TCP_CONG_BBR=y
-          CONFIG_DEFAULT_BBR=y
-          CONFIG_NET_SCH_FQ=y
-          CONFIG_IOSCHED_NOOP=y
-          CONFIG_DEFAULT_NOOP=y
-          CONFIG_PM_AUTOSLEEP=y
-          CONFIG_PM_WAKELOCKS=y
-          CONFIG_ENERGY_MODEL=y
-          CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
-          EOF
-          fi
-
-          make -j$(nproc --all) O=out ARCH=arm64 blossom_defconfig
-
-          if [ "${{ matrix.variant }}" == "RSKSU-SusFS" ]; then
-            grep -q "^CONFIG_KSU=y" out/.config || {
-              echo "ERROR: CONFIG_KSU=y gagal aktif di .config!"
-              exit 1
-            }
-            grep -q "^CONFIG_KSU_SUSFS=y" out/.config || {
-              echo "ERROR: CONFIG_KSU_SUSFS=y gagal aktif di .config!"
-              exit 1
-            }
-            if grep -q "^CONFIG_KSU_SUSFS_SUS_MOUNT=y" out/.config; then
-              echo "ERROR: SUS_MOUNT masih aktif!"
-              exit 1
-            fi
-            echo "OK: SUS_MOUNT dinonaktifkan."
-          fi
-
-          set -o pipefail
-
-          make -j$(nproc --all) O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
-            Image.gz-dtb 2>&1 | tee build.log || {
-              echo "=== RINGKASAN ERROR ==="
-              grep -iE "error:|undefined symbol|undefined reference" build.log | tail -n 25
-              exit 1
-            }
-
-      - name: Pack AnyKernel3
-        run: |
-          git clone --depth=1 https://github.com/zexxadev/AnyKernel3-blossom.git anykernel
-          cp out/arch/arm64/boot/Image.gz-dtb anykernel/
-
-          cd anykernel
-
-          cat << 'EOF' > anykernel.sh
-          ### AnyKernel3 Ramdisk Mod Script
-          ## osm0sis @ xda-developers
-
-          ### AnyKernel setup
-          properties() { '
-          kernel.string=ShadowX Kernel 4.19.325 (${{ matrix.variant }}) - based on madaraKernel by @zexxadev
-          do.devicecheck=1
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=blossom
-          device.name2=dandelion
-          device.name3=angelica
-          device.name4=cattail
-          supported.versions=
-          supported.patchlevels=
-          '; }
-
-          ### AnyKernel install
-          block=/dev/block/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          patch_vbmeta_flag=auto;
-
-          . tools/ak3-core.sh;
-
-          dump_boot;
-
-          # Suntikkan langsung ke overlay.d ramdisk boot.img (100% jalan di ROM EROFS / Read-Only)
-          mkdir -p /tmp/anykernel/ramdisk/overlay.d;
-          cp -f /tmp/anykernel/ramdisk/init.madara.rc /tmp/anykernel/ramdisk/overlay.d/init.madara.rc;
-          cp -f /tmp/anykernel/ramdisk/madara_gps.conf /tmp/anykernel/ramdisk/overlay.d/madara_gps.conf;
-          chmod 0750 /tmp/anykernel/ramdisk/overlay.d;
-          chmod 0644 /tmp/anykernel/ramdisk/overlay.d/init.madara.rc /tmp/anykernel/ramdisk/overlay.d/madara_gps.conf;
-          chown 0:0 /tmp/anykernel/ramdisk/overlay.d /tmp/anykernel/ramdisk/overlay.d/init.madara.rc /tmp/anykernel/ramdisk/overlay.d/madara_gps.conf;
-
-          write_boot;
-          ## end install
-          EOF
-
-          mkdir -p ramdisk
-
-          cat << 'EOF' > ramdisk/madara_gps.conf
-          NTP_SERVER=id.pool.ntp.org
-          NTP_SERVER=0.id.pool.ntp.org
-          NTP_SERVER=1.id.pool.ntp.org
-          NTP_SERVER=asia.pool.ntp.org
-          XTRA_SERVER_1=https://xtrapath1.izatcloud.net/xtra3grc.bin
-          XTRA_SERVER_2=https://xtrapath2.izatcloud.net/xtra3grc.bin
-          XTRA_SERVER_3=https://xtrapath3.izatcloud.net/xtra3grc.bin
-          SUPL_HOST=supl.google.com
-          SUPL_PORT=7275
-          SUPL_VER=0x20000
-          SUPL_MODE=1
-          LPP_PROFILE=2
-          NMEA_PROVIDER=0
-          A_GLONASS_POS_PROTOCOL_SELECT=0
-          INTERMEDIATE_POS=1
-          ACCURACY_THRES=5000
-          EOF
-          chmod 0644 ramdisk/madara_gps.conf
-
-          cat << 'EOF' > ramdisk/init.madara.rc
-          on property:sys.boot_completed=1
-              # VM & Memory (RAM 2GB + ZRAM LZ4)
-              write /proc/sys/vm/swappiness 120
-              write /proc/sys/vm/vfs_cache_pressure 100
-              write /proc/sys/vm/page-cluster 0
-              write /proc/sys/vm/dirty_ratio 15
-              write /proc/sys/vm/dirty_background_ratio 5
-              write /proc/sys/vm/extra_free_kbytes 24300
-
-              # Network Gaming (TCP BBR + FQ + Fast Open)
-              write /proc/sys/net/core/default_qdisc fq
-              write /proc/sys/net/ipv4/tcp_congestion_control bbr
-              write /proc/sys/net/ipv4/tcp_fastopen 3
-
-              # Fast eMMC I/O & Disable SPI CRC
-              write /sys/block/mmcblk0/queue/scheduler noop
-              write /sys/block/mmcblk0/queue/read_ahead_kb 128
-              write /sys/module/mmc_core/parameters/use_spi_crc 0
-
-              # Bypass MTK PPM Thermal & Power Budget Throttle
-              write /proc/ppm/policy_status "1 0"
-              write /proc/ppm/policy_status "2 0"
-              write /proc/ppm/policy_status "3 0"
-
-              # Deep Sleep & Battery Idle Efficiency
-              write /sys/power/mem_sleep "deep"
-              write /sys/module/workqueue/parameters/power_efficient Y
-              write /proc/sys/kernel/timer_migration 0
-
-              # Instant Wakeup & Schedutil Fast Ramp-Up
-              write /sys/power/sync_on_suspend 0
-              write /sys/devices/system/cpu/cpufreq/schedutil/up_rate_limit_us 500
-              write /sys/devices/system/cpu/cpufreq/schedutil/down_rate_limit_us 2000
-
-              # Touch Responsive & CPU Touch Boost
-              write /sys/devices/system/cpu/cpufreq/schedutil/hispeed_freq 1800000
-              write /sys/devices/system/cpu/cpufreq/schedutil/hispeed_load 75
-              write /proc/perfmgr/tchbst/user/usrtch 1
-              write /proc/perfmgr/boost_ctrl/eas_ctrl/perfserv_ta_uclamp_min 15
-
-              # Systemless GPS Fast-Lock Mount dari overlay.d
-              exec - root root -- /system/bin/mount --bind /overlay.d/madara_gps.conf /vendor/etc/gps.conf
-          EOF
-          chmod 0644 ramdisk/init.madara.rc
-          if [ "${{ inputs.clean_mode }}" == "true" ]; then
-            echo "# clean mode: no boot tunables" > ramdisk/init.madara.rc
-          fi
-
-          if [ "${{ inputs.boot_cycle }}" == "fb_blank" ]; then
-          cat << 'EOF' >> ramdisk/init.madara.rc
-          on property:sys.boot_completed=1
-              exec_background - root root -- /system/bin/sh -c "sleep 8; echo 1 > /sys/class/graphics/fb0/blank; sleep 2; echo 0 > /sys/class/graphics/fb0/blank"
-          EOF
-          fi
-          if [ "${{ inputs.boot_cycle }}" == "keyevent" ]; then
-          cat << 'EOF' >> ramdisk/init.madara.rc
-          on property:sys.boot_completed=1
-              exec_background u:r:su:s0 root root -- /system/bin/sh -c "sleep 8; /system/bin/input keyevent 223; sleep 2; /system/bin/input keyevent 224"
-          EOF
-          fi
-
-          ZIP_NAME="ShadowXKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-cpu${{ matrix.cpu }}-t${{ inputs.h_trim }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
-          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
-          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-
-      - name: Publish
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: shadowx-b${{ github.run_number }}
-          name: ShadowX Kernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }})
-          files: "**/ShadowXKernel-*.zip"
-          prerelease: true
+            # 3. Filte
