@@ -213,6 +213,27 @@ jobs:
                   raise SystemExit("%s %d is below stock %d: a new TOP row must be higher than stock" % (name, new, stock))
               return True
 
+          def insert_gpu_row(path, freq, volt):
+              # New top row in g_opp_table_segment2; the stock rows stay, their idx is shifted by +1.
+              with open(path, 'r') as f:
+                  txt = f.read()
+              m = re.search(r'(g_opp_table_segment2\[\]\s*=\s*\{\n)(.*?)(\n\s*\};)', txt, re.S)
+              if not m:
+                  raise SystemExit("PATCH FAILED: g_opp_table_segment2 not found in %s" % path)
+              row_rx = re.compile(r'^([ \t]*)GPUOP\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*(\d+)\s*\)(.*)$', re.M)
+              first = row_rx.search(m.group(2))
+              if not first:
+                  raise SystemExit("PATCH FAILED: no GPUOP rows in g_opp_table_segment2:\n" + m.group(2))
+              def bump(mm):
+                  return "%sGPUOP(%s, %s, %s, %d)%s" % (mm.group(1), mm.group(2), mm.group(3), mm.group(4), int(mm.group(5)) + 1, mm.group(6))
+              body = row_rx.sub(bump, m.group(2))
+              ind0, vs = first.group(1), first.group(4)
+              newrow = "%s/* ShadowX custom GPU */\n%sGPUOP(%d, %d, (%s > %d ? %s : %d), 0),\n" % (ind0, ind0, freq, volt, vs, volt, vs, volt)
+              txt = txt[:m.start(2)] + newrow + body + txt[m.end(2):]
+              with open(path, 'w') as f:
+                  f.write(txt)
+              print("OK: %s -> g_opp_table_segment2 new top row %d kHz @ %d (stock rows kept, idx +1)" % (path.split('/')[-1], freq, volt))
+              print(m.group(1) + newrow + body)
           # Diagnostic: show how the OPP tables are really written (read this in the log if a row insert fails)
           def dump_lines(path, rx, cap=120):
               print("==== DUMP %s ====" % path)
@@ -225,18 +246,22 @@ jobs:
                           if k >= cap:
                               print("... (cut)")
                               break
-          dump_lines(cpu_tbl, r'FREQ0|FREQ1|opp_tbl|mt_cpu_freq_info|\bOP\(|NR_FREQ|#define\s+OP')
-          for _g in (gpu_hdr, 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c'):
-              dump_lines(_g, r'SEG2_GPU_DVFS_FREQ[01]\b|g_opp_table|GPUOP|mt_gpufreq_table_info')
+          import subprocess
+          dump_lines(cpu_tbl, r'^(?!\s*#define\s+CPU_DVFS_(FREQ|VOLT)\d*_).*\S', cap=150)
+          print("==== other CPU files that use the C62 / FREQ0 names ====")
+          _cs = subprocess.run(['grep', '-rnE', r'C62|FREQ0|##|_FREQ\(', 'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765',
+                                '--include=*.c', '--include=*.h'], capture_output=True, text=True).stdout.splitlines()
+          _cs = [l for l in _cs if not re.search(r'#define\s+CPU_DVFS_(FREQ|VOLT)\d', l)]
+          print("\n".join(_cs[:80]) if _cs else "(none)")
 
           # Stock top steps stay in the tables; a custom clock becomes an extra row above them.
+          # Redmi 9A boots GPU segment 2, top step 650000 (stock row kept).
+          if want_row(OC_GPU_KHZ, 650000, "GPU"):
+              insert_gpu_row('drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c', OC_GPU_KHZ, OC_GPU_VOLT)
           if want_row(OC_CPU_L_KHZ, 2001000, "CPU L"):
               insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_L_C62', OC_CPU_L_KHZ, OC_CPU_VOLT, "L cluster")
           if want_row(OC_CPU_LL_KHZ, 1500000, "CPU LL"):
               insert_row(cpu_tbl, 'CPU_DVFS_FREQ0_LL_C62', OC_CPU_LL_KHZ, OC_CPU_VOLT, "LL cluster")
-          # Redmi 9A boots GPU segment 2, top step 650000 (stock row kept).
-          if want_row(OC_GPU_KHZ, 650000, "GPU"):
-              insert_row(gpu_hdr, 'SEG2_GPU_DVFS_FREQ0', OC_GPU_KHZ, OC_GPU_VOLT, "GPU")
 
           # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
           # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
@@ -829,4 +854,3 @@ jobs:
           name: ShadowX Kernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }})
           files: "**/ShadowXKernel-*.zip"
           prerelease: true
-
