@@ -27,6 +27,10 @@ on:
         description: "CPU clock pairs in MHz as LLLLllll, comma list builds one zip each, e.g. 23001800,24001900 (0 = use the L/LL fields above)"
         type: string
         default: '0'
+      cpu_volt_ll:
+        description: Voltage for the LL (slow) cluster top step, 10uV units; 0 = same as cpu_volt
+        type: string
+        default: '0'
       cpu_volt:
         description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
         type: string
@@ -107,6 +111,7 @@ jobs:
           OC_CPU_L_KHZ: ${{ inputs.cpu_l_khz }}
           OC_CPU_LL_KHZ: ${{ inputs.cpu_ll_khz }}
           OC_CPU_VOLT: ${{ inputs.cpu_volt }}
+          OC_CPU_VOLT_LL: ${{ inputs.cpu_volt_ll }}
           OC_GPU_KHZ: ${{ inputs.gpu_khz }}
           OC_GPU_VOLT: ${{ inputs.gpu_volt }}
           OC_REFRESH_HZ: ${{ matrix.refresh }}
@@ -170,6 +175,7 @@ jobs:
           if _pair:
               OC_CPU_L_KHZ = (_pair // 10000) * 1000
               OC_CPU_LL_KHZ = (_pair % 10000) * 1000
+          OC_CPU_VOLT_LL = int(os.environ.get('OC_CPU_VOLT_LL', '0') or 0) or OC_CPU_VOLT
           print("Requested: CPU L %d / LL %d kHz @ %d, GPU %d kHz @ %d" % (OC_CPU_L_KHZ, OC_CPU_LL_KHZ, OC_CPU_VOLT, OC_GPU_KHZ, OC_GPU_VOLT))
           # --------------------------------------------------------------------------
           assert OC_GPU_KHZ <= 950000, "GPU PLL code rejects > 950 MHz"
@@ -198,6 +204,32 @@ jobs:
           # the segment 3 voltages, so the frequency goes in SEG2 and the voltage in SEG3_VOLT0.
           patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
           patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
+
+          # CPU firmware table: the DVFS firmware only receives an OPP INDEX and takes the real frequency/voltage from
+          # the PV table (mtk_cpufreq_opp_pv_table.h), not from the kernel table patched above. Patch the C62 rows (level 4).
+          pv_h = 'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/mtk_cpufreq_opp_pv_table.h'
+          def _vidx(v):
+              return int(round((v - 51875) / 625.0))     # Vproc table value: volt(10uV) = 51875 + idx * 625
+          _vidx_l, _vidx_ll = _vidx(OC_CPU_VOLT), _vidx(OC_CPU_VOLT_LL)
+          assert 0 <= _vidx_l <= 109 and 0 <= _vidx_ll <= 109, "CPU voltage index out of range"
+          _l_mhz = int(round(OC_CPU_L_KHZ / 1000.0))
+          _ll_mhz = int(round(OC_CPU_LL_KHZ / 1000.0))
+          _ll_pd = 1 if _ll_mhz >= 1579 else 2                # same rule as the C65 table: post divider 1 above ~1.58 GHz
+          with open(pv_h, 'r') as f:
+              _pv = f.read()
+          _m = re.search(r'static unsigned int c62Tbl\[.*?\n\};', _pv, re.S)
+          if not _m:
+              raise SystemExit("PV PATCH FAILED: c62Tbl not found")
+          _blk = _m.group(0)
+          _blk, _n1 = re.subn(r'\{\s*2001,\s*96,\s*1,\s*1\s*\}(,\s*/\*\s*L\s*\*/)',
+                              lambda m: '{ %d, %d, 1, 1 }%s' % (_l_mhz, _vidx_l, m.group(1)), _blk)
+          _blk, _n2 = re.subn(r'\{\s*1500,\s*96,\s*2,\s*1\s*\}(,\s*/\*\s*LL\s*\*/)',
+                              lambda m: '{ %d, %d, %d, 1 }%s' % (_ll_mhz, _vidx_ll, _ll_pd, m.group(1)), _blk)
+          if _n1 != 1 or _n2 != 1:
+              raise SystemExit("PV PATCH FAILED: L rows %d, LL rows %d (expected 1 each)" % (_n1, _n2))
+          with open(pv_h, 'w') as f:
+              f.write(_pv[:_m.start()] + _blk + _pv[_m.end():])
+          print("OK: PV table L {%d MHz, v%d, pd1} LL {%d MHz, v%d, pd%d}" % (_l_mhz, _vidx_l, _ll_mhz, _vidx_ll, _ll_pd))
 
           # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
           # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
