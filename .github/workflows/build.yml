@@ -16,11 +16,11 @@ on:
         type: boolean
         default: false
       cpu_l_khz:
-        description: CPU cpu0-3 custom clock in kHz, added as a NEW top table row, stock row kept (stock 2001000 = no row added)
+        description: CPU cpu0-3 top step in kHz (stock 2001000)
         type: string
         default: '2001000'
       cpu_ll_khz:
-        description: CPU cpu4-7 custom clock in kHz, added as a NEW top table row, stock row kept (stock 1500000 = no row added)
+        description: CPU cpu4-7 top step in kHz (stock 1500000)
         type: string
         default: '1500000'
       cpu_pairs:
@@ -28,15 +28,15 @@ on:
         type: string
         default: '0'
       cpu_volt:
-        description: Voltage of the new CPU row, 10uV units (stock 111875, max 120000)
+        description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
         type: string
         default: '111875'
       gpu_khz:
-        description: GPU custom clock in kHz, added as a NEW top table row, 650 MHz row kept (650000 = no row added, max 950000)
+        description: GPU top step in kHz (stock 650000, max 950000)
         type: string
         default: '650000'
       gpu_volt:
-        description: Voltage of the new GPU row, 10uV units (stock 80000)
+        description: GPU top-step voltage, 10uV units (stock 80000)
         type: string
         default: '80000'
       refresh_hz:
@@ -47,6 +47,10 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      debug_cpu_pll_log:
+        description: Debug - log what the CPU PLL reads right after each top-step change (dmesg | grep ShadowX)
+        type: boolean
+        default: false
       gpu_postdiv2_test:
         description: Experiment - lets /proc/gpufreq/gpufreq_fixed_freq_volt test GPU clocks of 750 MHz and above (table unchanged)
         type: boolean
@@ -110,6 +114,7 @@ jobs:
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
           OC_FORCE_PANEL_INIT: ${{ inputs.force_panel_init }}
           OC_GPU_POSTDIV2_TEST: ${{ inputs.gpu_postdiv2_test }}
+          OC_CPU_PLL_LOG: ${{ inputs.debug_cpu_pll_log }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -185,94 +190,14 @@ jobs:
           cpu_tbl = 'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/mtk_cpufreq_opp_table.h'
           gpu_hdr = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.h'
 
-          def insert_row(path, macro, freq, volt, label):
-              # Adds a NEW OPP row directly above the stock top row. The stock row (and its #define) stays untouched.
-              with open(path, 'r') as f:
-                  txt = f.read()
-              rx = re.compile(r'^([ \t]*)(\w+)\(\s*' + macro + r'\b\s*,\s*(\w+)(.*)$', re.M)
-              n = len(rx.findall(txt))
-              if n == 0:
-                  print("---- lines mentioning %s in %s ----" % (macro, path))
-                  for l in txt.splitlines():
-                      if macro in l:
-                          print(l)
-                  raise SystemExit("PATCH FAILED: no table row using %s in %s (see lines above)" % (macro, path))
-              def mk(m):
-                  return "%s/* ShadowX custom %s */\n%s%s(%d, %d%s\n%s" % (
-                      m.group(1), label, m.group(1), m.group(2), freq, volt, m.group(4), m.group(0))
-              new = rx.sub(mk, txt)
-              with open(path, 'w') as f:
-                  f.write(new)
-              print("OK: %s -> new top row %d kHz @ %d added above %s (%d table(s))" % (path.split('/')[-1], freq, volt, macro, n))
-
-          def want_row(new, stock, name):
-              if new == stock:
-                  print("%s = stock (%d), no new row added" % (name, stock))
-                  return False
-              if new < stock:
-                  raise SystemExit("%s %d is below stock %d: a new TOP row must be higher than stock" % (name, new, stock))
-              return True
-
-          def insert_gpu_row(path, freq, volt):
-              # New top row in g_opp_table_segment2; the stock rows stay, their idx is shifted by +1.
-              with open(path, 'r') as f:
-                  txt = f.read()
-              m = re.search(r'(g_opp_table_segment2\[\]\s*=\s*\{\n)(.*?)(\n\s*\};)', txt, re.S)
-              if not m:
-                  raise SystemExit("PATCH FAILED: g_opp_table_segment2 not found in %s" % path)
-              row_rx = re.compile(r'^([ \t]*)GPUOP\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*(\d+)\s*\)(.*)$', re.M)
-              first = row_rx.search(m.group(2))
-              if not first:
-                  raise SystemExit("PATCH FAILED: no GPUOP rows in g_opp_table_segment2:\n" + m.group(2))
-              def bump(mm):
-                  return "%sGPUOP(%s, %s, %s, %d)%s" % (mm.group(1), mm.group(2), mm.group(3), mm.group(4), int(mm.group(5)) + 1, mm.group(6))
-              body = row_rx.sub(bump, m.group(2))
-              ind0, vs = first.group(1), first.group(4)
-              newrow = "%s/* ShadowX custom GPU */\n%sGPUOP(%d, %d, (%s > %d ? %s : %d), 0),\n" % (ind0, ind0, freq, volt, vs, volt, vs, volt)
-              txt = txt[:m.start(2)] + newrow + body + txt[m.end(2):]
-              with open(path, 'w') as f:
-                  f.write(txt)
-              print("OK: %s -> g_opp_table_segment2 new top row %d kHz @ %d (stock rows kept, idx +1)" % (path.split('/')[-1], freq, volt))
-              print(m.group(1) + newrow + body)
-          # Diagnostic: show how the OPP tables are really written (read this in the log if a row insert fails)
-          def dump_lines(path, rx, cap=120):
-              print("==== DUMP %s ====" % path)
-              k = 0
-              with open(path, 'r') as f:
-                  for i, l in enumerate(f, 1):
-                      if re.search(rx, l):
-                          print("%d: %s" % (i, l.rstrip()))
-                          k += 1
-                          if k >= cap:
-                              print("... (cut)")
-                              break
-          import subprocess
-
-          # Stock top steps stay in the tables; a custom clock becomes an extra row above them.
-          # Redmi 9A boots GPU segment 2, top step 650000 (stock row kept).
-          if want_row(OC_GPU_KHZ, 650000, "GPU"):
-              insert_gpu_row('drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c', OC_GPU_KHZ, OC_GPU_VOLT)
-          def cpu_custom_step(cl, khz, stock_khz):
-              # The CPU tables are fixed at 16 rows (NR_FREQ = 16, the pv tables are sized for it), so a 17th row is not
-              # possible. The custom clock becomes the new top step (FREQ0), the stock top step moves down into FREQ1
-              # (replacing the almost identical 2nd step) and keeps its own stock voltage. All other steps stay as they are.
-              if not want_row(khz, stock_khz, "CPU " + cl):
-                  return
-              with open(cpu_tbl, 'r') as f:
-                  t = f.read()
-              mf = re.search(r'#define\s+CPU_DVFS_FREQ0_%s_C62\s+(\d+)' % cl, t)
-              mv = re.search(r'#define\s+CPU_DVFS_VOLT0_VPROC_%s_C62\s+(\d+)' % cl, t)
-              if not (mf and mv):
-                  raise SystemExit("PATCH FAILED: stock FREQ0/VOLT0 defines for %s not found" % cl)
-              stock_f, stock_v = mf.group(1), mv.group(1)
-              print("CPU %s: stock top step %s kHz @ %s moves to step 2, custom %d kHz @ %d becomes step 1" % (cl, stock_f, stock_v, khz, OC_CPU_VOLT))
-              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ1_%s_C62\s+)\d+' % cl, r'\g<1>' + stock_f)
-              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT1_VPROC_%s_C62\s+)\d+' % cl, r'\g<1>' + stock_v)
-              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_%s_C62\s+)\d+' % cl, r'\g<1>%d' % khz)
-              patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_%s_C62\s+)\d+' % cl, r'\g<1>%d' % OC_CPU_VOLT)
-
-          cpu_custom_step("L", OC_CPU_L_KHZ, 2001000)
-          cpu_custom_step("LL", OC_CPU_LL_KHZ, 1500000)
+          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_L_C62\s+)\d+',  r'\g<1>%d' % OC_CPU_L_KHZ)
+          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_FREQ0_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_LL_KHZ)
+          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_L_C62\s+)\d+',  r'\g<1>%d' % OC_CPU_VOLT)
+          patch_once(cpu_tbl, r'(#define\s+CPU_DVFS_VOLT0_VPROC_LL_C62\s+)\d+', r'\g<1>%d' % OC_CPU_VOLT)
+          # Redmi 9A (Helio G25 / MT6762) boots GPU segment 2: top step 650000, and segment 2 reuses
+          # the segment 3 voltages, so the frequency goes in SEG2 and the voltage in SEG3_VOLT0.
+          patch_once(gpu_hdr, r'(#define\s+SEG2_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
+          patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_VOLT0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_VOLT)
 
           # Display refresh: refresh_hz scales the DSI clock; h_trim shortens horizontal blanking so the
           # same refresh needs a slower link. fps is linear in PLL_CLOCK / total line length.
@@ -346,6 +271,13 @@ jobs:
                   r'(\(freq_khz >= POST_DIV_16_MIN_FREQ\) &&\s*\(freq_khz <= )POST_DIV_4_MAX_FREQ(\))',
                   r'\g<1>POST_DIV_2_MAX_FREQ\g<2>')
 
+          # Optional debug: log what the CPU PLL really reads right after each top-step frequency change
+          # (read it with: dmesg | grep ShadowX)
+          if os.environ.get('OC_CPU_PLL_LOG', 'false') == 'true':
+              patch_once('drivers/misc/mediatek/base/power/cpufreq_v1/src/mtk_cpufreq_main.c',
+                  r'(aee_record_cpu_dvfs_step\(11\);)',
+                  r'\g<1>\n\n\tif (idx == 0)\n\t\tpr_err_ratelimited("[ShadowX] cpu %s: cur=%u target=%u dds=0x%x pos=%u clk=%u phys_after=%u\\n",\n\t\t\tcpu_dvfs_get_name(p), cur_khz, target_khz,\n\t\t\t_cpu_dds_calc(_search_for_vco_dds(p, idx, opp_tbl_m[TARGET_OPP_IDX].slot)),\n\t\t\tget_posdiv(pll_p), get_clkdiv(pll_p),\n\t\t\tpll_p->pll_ops->get_cur_freq(pll_p));')
+
           # Optional debug: make the kernel print what it reports to the display library (read with: dmesg | grep ShadowX)
           if os.environ.get('OC_FPS_LOG', 'false') == 'true':
               def insert_text(path, anchor_text, new_text, before=False):
@@ -372,13 +304,6 @@ jobs:
                'drivers/misc/mediatek/base/power/ppm_v3/src/mach/mt6765',
                'drivers/gpu/mediatek/ged/src/ged_dvfs.c'],
               capture_output=True, text=True).stdout
-          size_scan = subprocess.run(
-              ['grep', '-rnE', 'NR_FREQ|NR_OPP|OPP_NUM',
-               'drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765',
-               'drivers/gpu/mediatek/gpufreq/mt6765'],
-              capture_output=True, text=True).stdout
-          print("---- table size defines (informational, a new row may need +1 here) ----")
-          print("\n".join(size_scan.splitlines()[:40]) if size_scan else "(none found)")
           print("---- possible leftover clamps (informational) ----")
           print(scan if scan else "(none found)")
 
