@@ -404,6 +404,18 @@ jobs:
                   '\n\tpr_err_ratelimited("[ShadowX] session info: vsyncFPS=%u lcm_fps=%u\\n", dispif_info->vsyncFPS, pgc->lcm_fps);')
               insert_text(pd_c, 'return _default_disp_fps;',
                   'pr_err_ratelimited("[ShadowX] default_disp_fps=%u\\n", _default_disp_fps);\n\t', before=True)
+              # Where the display timing really comes from on every screen-on (boot and resume): the PLL / porch values the
+              # kernel is about to program, plus what the Android display HAL asks for and is told.
+              insert_text(pd_c, 'data_config->fps = pgc->lcm_fps;',
+                  '\n\t\tpr_err("[ShadowX] resume params: PLL=%u hsa=%u hbp=%u hfp=%u vsa=%u vbp=%u vfp=%u lcm_fps=%u\\n", lcm_param->dsi.PLL_CLOCK, lcm_param->dsi.horizontal_sync_active, lcm_param->dsi.horizontal_backporch, lcm_param->dsi.horizontal_frontporch, lcm_param->dsi.vertical_sync_active, lcm_param->dsi.vertical_backporch, lcm_param->dsi.vertical_frontporch, pgc->lcm_fps);')
+              insert_text('drivers/misc/mediatek/video/mt6765/dispsys/ddp_dsi.c',
+                  'data_Rate = data_Rate != 0 ? data_Rate : pll_clock * 2;',
+                  '\n\tpr_err("[ShadowX] dsi dphy clk: data_rate=%u pll=%u hsa=%u hbp=%u hfp=%u vfp=%u\\n", data_Rate, pll_clock, dsi_params->horizontal_sync_active, dsi_params->horizontal_backporch, dsi_params->horizontal_frontporch, dsi_params->vertical_frontporch);')
+              _mgr = 'drivers/misc/mediatek/video/mt6765/videox/mtk_disp_mgr.c'
+              insert_text(_mgr, 'DISPMSG("ioctl_get_vsync, fps=%d\\n", fps);',
+                  '\n\tpr_err("[ShadowX] HAL get_vsync_fps -> %u\\n", fps);')
+              insert_text(_mgr, 'DISPMSG("_ioctl_set_vsync fps setting is %d\\n", fps);',
+                  '\n\tpr_err("[ShadowX] HAL set_vsync_fps <- %u\\n", fps);')
 
           # log-only: show any other hardcoded stock ceilings that might clamp the new clocks
           import subprocess
