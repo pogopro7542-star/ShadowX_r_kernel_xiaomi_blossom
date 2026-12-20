@@ -359,6 +359,11 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
                   r'(not idle and not support ARR\\n",\n\t\t)60(\);\n\treturn )60;',
                   r'\g<1>pgc->lcm_fps / 100\g<2>pgc->lcm_fps / 100;')
+              # Every vsync the HAL waits on is returned together with lcm_fps = pgc->lcm_refresh_rate, which init sets to a
+              # hardcoded 60 (it is in fps, not fps x 100). Report the configured rate there too.
+              patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
+                  r'(pgc->lcm_fps = lcm_fps;\n\tpgc->lcm_refresh_rate = )60;',
+                  r'\g<1>%d;' % int(round(OC_REFRESH_HZ)))
 
           # Optional: make the kernel initialize the panel itself at boot (like a screen-on) instead of trusting the
           # bootloader's setup, so the new DSI clock applies without a manual screen off/on.
@@ -411,6 +416,16 @@ jobs:
               insert_text('drivers/misc/mediatek/video/mt6765/dispsys/ddp_dsi.c',
                   'data_Rate = data_Rate != 0 ? data_Rate : pll_clock * 2;',
                   '\n\tpr_err("[ShadowX] dsi dphy clk: data_rate=%u pll=%u hsa=%u hbp=%u hfp=%u vfp=%u\\n", data_Rate, pll_clock, dsi_params->horizontal_sync_active, dsi_params->horizontal_backporch, dsi_params->horizontal_frontporch, dsi_params->vertical_frontporch);')
+              # Real hardware refresh rate, measured in the kernel from the vsync timestamps the HAL receives: the smallest gap
+              # between two consecutive vsyncs in each ~2 s window (run something that redraws every frame, e.g. the UFO test).
+              insert_text(pd_c, 'c->vsync_ts = ts;',
+                  '\n\t{\n\t\tstatic unsigned long long sx_prev, sx_win, sx_min = ~0ULL;\n'
+                  '\t\tif (sx_prev && ts > sx_prev && (ts - sx_prev) < sx_min)\n\t\t\tsx_min = ts - sx_prev;\n'
+                  '\t\tsx_prev = ts;\n\t\tif (!sx_win)\n\t\t\tsx_win = ts;\n'
+                  '\t\tif (ts - sx_win >= 2000000000ULL) {\n'
+                  '\t\t\tif (sx_min != ~0ULL && sx_min)\n'
+                  '\t\t\t\tpr_err("[ShadowX] hw vsync: min_dt=%llu ns => %llu.%02llu Hz\\n", sx_min, 1000000000ULL / sx_min, (100000000000ULL / sx_min) % 100);\n'
+                  '\t\t\tsx_min = ~0ULL;\n\t\t\tsx_win = ts;\n\t\t}\n\t}')
               _mgr = 'drivers/misc/mediatek/video/mt6765/videox/mtk_disp_mgr.c'
               insert_text(_mgr, 'DISPMSG("ioctl_get_vsync, fps=%d\\n", fps);',
                   '\n\tpr_err("[ShadowX] HAL get_vsync_fps -> %u\\n", fps);')
