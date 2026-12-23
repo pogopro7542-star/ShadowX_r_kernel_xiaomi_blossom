@@ -67,6 +67,10 @@ on:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
         default: '0'
+      keep_hblank:
+        description: Raise the DSI clock further and widen the horizontal porches so the horizontal blank keeps its stock length (touch test above 70 Hz; use h_trim 0)
+        type: boolean
+        default: false
       debug_fps_log:
         description: Debug - kernel logs the display clock and timing it programs, and the real refresh rate it measures (dmesg | grep ShadowX)
         type: boolean
@@ -121,6 +125,7 @@ jobs:
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
+          OC_KEEP_HBLANK: ${{ inputs.keep_hblank }}
         run: |
           python3 - << 'EOF'
           import glob
@@ -285,6 +290,8 @@ jobs:
           OC_H_TRIM     = int(os.environ.get('OC_H_TRIM', '0'))
           assert 60 <= OC_REFRESH_HZ <= 80, "refresh_hz must be between 60 and 80"
           assert 0 <= OC_H_TRIM <= 60, "h_trim must be between 0 and 60"
+          OC_KEEP_HBLANK = os.environ.get('OC_KEEP_HBLANK', 'false') == 'true'
+          assert not (OC_KEEP_HBLANK and OC_H_TRIM), "keep_hblank and h_trim do opposite things, use one"
 
           def _one(rx, txt):
               m = re.findall(rx, txt)
@@ -306,7 +313,16 @@ jobs:
                   hfp_n = max(hfp - OC_H_TRIM, 20) if OC_H_TRIM else hfp
                   ratio = float(hsa + hbp_n + hfp_n + wid) / float(hsa + hbp + hfp + wid)
                   new_pll = int(round(pll * (OC_REFRESH_HZ / 60.0) * ratio))
-                  assert new_pll <= 500, "DSI clock out of sane range"
+                  if OC_KEEP_HBLANK:
+                      # Same frame rate, but the blank part of each line lasts as long as at 60 Hz:
+                      # only the active pixels are sent faster, and the porches grow to fill the rest.
+                      r = OC_REFRESH_HZ / 60.0
+                      total = hsa + hbp + hfp + wid
+                      new_pll = int(round(wid * pll * r / (total - (total - wid) * r)))
+                      extra = int(round(total * new_pll / (pll * r))) - total
+                      hbp_n = hbp + extra // 2
+                      hfp_n = hfp + extra - extra // 2
+                  assert new_pll <= (400 if OC_KEEP_HBLANK else 500), "DSI clock out of sane range"
                   t2 = re.sub(r'(params->dsi\.PLL_CLOCK\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % new_pll, t)
                   t2 = re.sub(r'(params->dsi\.horizontal_backporch\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % hbp_n, t2)
                   t2 = re.sub(r'(params->dsi\.horizontal_frontporch\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % hfp_n, t2)
