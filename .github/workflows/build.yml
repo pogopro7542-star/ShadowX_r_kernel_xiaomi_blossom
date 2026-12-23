@@ -60,7 +60,7 @@ on:
         type: string
         default: '0'
       refresh_hz:
-        description: "Display refresh target(s) in Hz. A comma list builds one zip each, e.g. 64,66,68 (60 = stock, max 80)"
+        description: "Display refresh target(s) in Hz. A comma list builds one zip each, e.g. 64,66,68 (60 = stock, max 120)"
         type: string
         default: '69'
       h_trim:
@@ -293,7 +293,7 @@ jobs:
           import glob
           OC_REFRESH_HZ = float(os.environ.get('OC_REFRESH_HZ', '60'))
           OC_H_TRIM     = int(os.environ.get('OC_H_TRIM', '0'))
-          assert 60 <= OC_REFRESH_HZ <= 80, "refresh_hz must be between 60 and 80"
+          assert 60 <= OC_REFRESH_HZ <= 120, "refresh_hz must be between 60 and 120"
           assert 0 <= OC_H_TRIM <= 60, "h_trim must be between 0 and 60"
           OC_KEEP_HBLANK = os.environ.get('OC_KEEP_HBLANK', 'false') == 'true'
           assert not (OC_KEEP_HBLANK and OC_H_TRIM), "keep_hblank and h_trim do opposite things, use one"
