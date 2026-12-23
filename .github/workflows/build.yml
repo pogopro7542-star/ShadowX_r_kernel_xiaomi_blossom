@@ -71,6 +71,10 @@ on:
         description: Raise the DSI clock further and widen the horizontal porches so the horizontal blank keeps its stock length (touch test above 70 Hz; use h_trim 0)
         type: boolean
         default: false
+      vfp:
+        description: Vertical front porch in lines (0 = stock 10, max 60). Longer pause between frames, touch test above 70 Hz. The DSI clock is raised to keep refresh_hz
+        type: string
+        default: '0'
       debug_fps_log:
         description: Debug - kernel logs the display clock and timing it programs, and the real refresh rate it measures (dmesg | grep ShadowX)
         type: boolean
@@ -125,6 +129,7 @@ jobs:
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
+          OC_VFP: ${{ inputs.vfp }}
           OC_KEEP_HBLANK: ${{ inputs.keep_hblank }}
         run: |
           python3 - << 'EOF'
@@ -293,11 +298,14 @@ jobs:
           OC_KEEP_HBLANK = os.environ.get('OC_KEEP_HBLANK', 'false') == 'true'
           assert not (OC_KEEP_HBLANK and OC_H_TRIM), "keep_hblank and h_trim do opposite things, use one"
 
+          OC_VFP = int(os.environ.get('OC_VFP', '0') or 0)
+          assert OC_VFP == 0 or 10 <= OC_VFP <= 60, "vfp must be 0 or 10..60"
+
           def _one(rx, txt):
               m = re.findall(rx, txt)
               return int(m[0]) if len(m) == 1 else None
 
-          if OC_REFRESH_HZ != 60 or OC_H_TRIM:
+          if OC_REFRESH_HZ != 60 or OC_H_TRIM or OC_VFP:
               done = 0
               for lcm_file in sorted(glob.glob('drivers/misc/mediatek/lcm/*/*.c')):
                   with open(lcm_file, 'r') as f:
@@ -312,11 +320,23 @@ jobs:
                   hbp_n = max(hbp - OC_H_TRIM, 20) if OC_H_TRIM else hbp
                   hfp_n = max(hfp - OC_H_TRIM, 20) if OC_H_TRIM else hfp
                   ratio = float(hsa + hbp_n + hfp_n + wid) / float(hsa + hbp + hfp + wid)
-                  new_pll = int(round(pll * (OC_REFRESH_HZ / 60.0) * ratio))
+                  # a taller frame needs a faster clock for the same refresh rate
+                  vratio = 1.0
+                  if OC_VFP:
+                      vsa = _one(r'params->dsi\.vertical_sync_active\s*=\s*(\d+)\s*;', t)
+                      vbp = _one(r'params->dsi\.vertical_backporch\s*=\s*(\d+)\s*;', t)
+                      vfp = _one(r'params->dsi\.vertical_frontporch\s*=\s*(\d+)\s*;', t)
+                      hgt = _one(r'#define\s+FRAME_HEIGHT\s+\((\d+)\)', t)
+                      if None in (vsa, vbp, vfp, hgt):
+                          continue
+                      vratio = float(vsa + vbp + OC_VFP + hgt) / float(vsa + vbp + vfp + hgt)
+                      t = re.sub(r'(params->dsi\.vertical_frontporch\s*=\s*)\d+(\s*;)', r'\g<1>%d\g<2>' % OC_VFP, t)
+                      print("vfp %d -> %d" % (vfp, OC_VFP))
+                  new_pll = int(round(pll * (OC_REFRESH_HZ / 60.0) * vratio * ratio))
                   if OC_KEEP_HBLANK:
                       # Same frame rate, but the blank part of each line lasts as long as at 60 Hz:
                       # only the active pixels are sent faster, and the porches grow to fill the rest.
-                      r = OC_REFRESH_HZ / 60.0
+                      r = OC_REFRESH_HZ / 60.0 * vratio
                       total = hsa + hbp + hfp + wid
                       new_pll = int(round(wid * pll * r / (total - (total - wid) * r)))
                       extra = int(round(total * new_pll / (pll * r))) - total
