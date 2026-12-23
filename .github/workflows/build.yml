@@ -329,11 +329,40 @@ jobs:
               patch_once('drivers/misc/mediatek/video/mt6765/videox/mtkfb.c',
                   r'([ \t]*)primary_display_init\(\s*mtkfb_find_lcm_driver\(\)\s*,\s*lcd_fps\s*,\s*is_lcm_inited\s*\)\s*;',
                   r'\g<1>lcd_fps = %d;\n\g<1>primary_display_init(mtkfb_find_lcm_driver(), lcd_fps, is_lcm_inited);' % int(round(OC_REFRESH_HZ * 100)))
-              # The display-config table Android reads takes its rate from primary_display_get_default_disp_fps(),
-              # which falls back to a hardcoded 6000 for panels without dynamic fps. Make that fallback match.
-              patch_once('drivers/misc/mediatek/video/mt6765/videox/primary_display.c',
-                  r'(_default_disp_fps\s*=\s*_default_disp_fps\s*\?\s*_default_disp_fps\s*:\s*)6000(\s*;)',
-                  r'\g<1>%d\g<2>' % int(round(OC_REFRESH_HZ * 100)))
+              # The Android display HAL (hwcomposer) takes its refresh rate from the "multi configs" table
+              # (DISP_IOCTL_GET_MULTI_CONFIGS) and only asks for it when the display caps say DISP_FEATURE_DYNFPS.
+              # This kernel has the dynamic-fps code compiled out, so the table stays empty and the HAL falls back to 60.
+              # Advertise the feature and answer the ioctl with one config at the configured rate.
+              _mgr = 'drivers/misc/mediatek/video/mt6765/videox/mtk_disp_mgr.c'
+              patch_once(_mgr,
+                  r'([ \t]*)if \(copy_to_user\(argp, &caps_info, sizeof\(caps_info\)\)\) \{',
+                  lambda m: m.group(1) + 'caps_info.disp_feature |= DISP_FEATURE_DYNFPS; /* ShadowX */\n' + m.group(0))
+              _cfg_c = r'''
+          /* ShadowX: report the real refresh rate to the display HAL (one config) */
+          extern unsigned int lcd_fps;
+          static int shadowx_get_multi_configs(unsigned long arg)
+          {
+          	struct multi_configs cfgs;
+
+          	memset(&cfgs, 0, sizeof(cfgs));
+          	cfgs.config_num = 1;
+          	cfgs.dyn_cfgs[0].vsyncFPS = lcd_fps;
+          	cfgs.dyn_cfgs[0].vact_timing_fps = lcd_fps;
+          	cfgs.dyn_cfgs[0].width = primary_display_get_width();
+          	cfgs.dyn_cfgs[0].height = primary_display_get_height();
+          	pr_info("[ShadowX] multi_configs: vsyncFPS=%u\n", lcd_fps);
+          	if (copy_to_user((void __user *)arg, &cfgs, sizeof(cfgs)))
+          		return -EFAULT;
+          	return 0;
+          }
+
+          '''
+              patch_once(_mgr,
+                  r'\nint _ioctl_get_display_caps\(unsigned long arg\)\n',
+                  lambda m: '\n' + _cfg_c + m.group(0).lstrip('\n'))
+              patch_once(_mgr,
+                  r'case DISP_IOCTL_GET_MULTI_CONFIGS:\n\t\{\n#ifdef CONFIG_MTK_HIGH_FRAME_RATE\n\t\treturn _ioctl_get_multi_configs\(arg\);\n#endif\n\t\}',
+                  'case DISP_IOCTL_GET_MULTI_CONFIGS:\n\t\treturn shadowx_get_multi_configs(arg);')
               # DISP_IOCTL_GET_VSYNC_FPS (what the Android display HAL asks for while the screen is on) goes through
               # primary_display_force_get_vsync_fps(), which ends in a hardcoded "return 60". The panel really runs
               # faster, so apps/SurfaceFlinger kept seeing 60 Hz. Make it return the configured rate instead.
