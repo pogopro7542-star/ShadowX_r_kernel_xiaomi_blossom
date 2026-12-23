@@ -18,11 +18,11 @@ on:
       cpu_l_khz:
         description: CPU cpu0-3 top step in kHz (stock 2001000)
         type: string
-        default: '2001000'
+        default: '2200000'
       cpu_ll_khz:
         description: CPU cpu4-7 top step in kHz (stock 1500000)
         type: string
-        default: '1500000'
+        default: '1700000'
       cpu_pairs:
         description: "CPU clock pairs in MHz as LLLLllll, comma list builds one zip each, e.g. 23001800,24001900 (0 = use the L/LL fields above)"
         type: string
@@ -34,23 +34,23 @@ on:
       cpu_volt:
         description: CPU top-step voltage, 10uV units (stock 111875, max 120000)
         type: string
-        default: '111875'
+        default: '120000'
       gpu_khz:
         description: GPU top step in kHz (stock 650000, max 950000)
         type: string
-        default: '650000'
+        default: '680000'
       gpu_volt:
         description: GPU top-step voltage, 10uV units (stock 80000)
         type: string
-        default: '80000'
+        default: '89250'
       chg_ichg_ma:
         description: "Charging current into the battery with a wall (DCP) charger, in mA (stock 2048, chip max 3000)"
         type: string
-        default: '2048'
+        default: '3000'
       chg_iin_ma:
         description: "Input current limit from the charger, in mA (stock 2180, chip max 3200). Keep it a bit above ichg x 0.8 or the adapter limits you first"
         type: string
-        default: '2180'
+        default: '3200'
       chg_host_ma:
         description: "Current when the charger is detected as a USB charging port (CDP), in mA (stock 1500). Only matters if your charger is detected that way"
         type: string
@@ -62,7 +62,7 @@ on:
       refresh_hz:
         description: "Display refresh target(s) in Hz. A comma list builds one zip each, e.g. 64,66,68 (60 = stock, max 80)"
         type: string
-        default: '60'
+        default: '69'
       h_trim:
         description: Pixels cut from each horizontal porch (0 = off, max 60). Lets a refresh rate run on a slower DSI clock
         type: string
