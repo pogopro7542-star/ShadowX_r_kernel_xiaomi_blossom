@@ -411,6 +411,12 @@ jobs:
           # screen-on. This adds /proc/shadowx_dsi_clk: writing 1 (or a clock in MHz) re-locks the DSI clock live through
           # MediaTek's own primary_display_mipi_clk_change(), the same path as the "clk_change:" debug command.
           if OC_REFRESH_HZ != 60 or OC_H_TRIM:
+              # DSI_PHY_clk_change() is empty in this kernel, so the live switch never moved the PLL. Call MediaTek's
+              # working PLL routine (used by mipi hopping) from the same ioctl. It takes the data rate, PLL_CLOCK * 2.
+              patch_once('drivers/misc/mediatek/video/mt6765/dispsys/ddp_dsi.c',
+                  r'(/\* DSI_WaitForNotBusy\(module, cmdq_handle\); \*/\n)([ \t]*)(DSI_PHY_clk_change\(module, cmdq_handle, dsi_params\);)',
+                  r'\g<1>\g<2>DSI_MIPI_clk_change(module, cmdq_handle, dsi_params->PLL_CLOCK * 2); /* ShadowX */\n\g<2>\g<3>')
+
               _node_c = r'''
           /* ShadowX: re-lock the DSI clock live */
           #include <linux/proc_fs.h>
