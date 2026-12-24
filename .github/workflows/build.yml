@@ -75,6 +75,10 @@ on:
         description: Vertical front porch in lines (0 = stock 10, max 60). Longer pause between frames, touch test above 70 Hz. The DSI clock is raised to keep refresh_hz
         type: string
         default: '0'
+      gpu_probe:
+        description: Debug - add /proc/shadowx_gpu_hop (write MHz 500-750) to set the GPU PLL through FHCTL and log the registers
+        type: boolean
+        default: false
       debug_fps_log:
         description: Debug - kernel logs the display clock and timing it programs, and the real refresh rate it measures (dmesg | grep ShadowX)
         type: boolean
@@ -129,6 +133,7 @@ jobs:
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
+          OC_GPU_PROBE: ${{ inputs.gpu_probe }}
           OC_VFP: ${{ inputs.vfp }}
           OC_KEEP_HBLANK: ${{ inputs.keep_hblank }}
         run: |
@@ -303,6 +308,59 @@ jobs:
 
           OC_VFP = int(os.environ.get('OC_VFP', '0') or 0)
           assert OC_VFP == 0 or 10 <= OC_VFP <= 60, "vfp must be 0 or 10..60"
+
+          if os.environ.get('OC_GPU_PROBE', 'false') == 'true':
+              probe = r"""
+          /* ShadowX: GPU PLL probe through FHCTL (debug only) */
+          #include <linux/proc_fs.h>
+          #include <linux/uaccess.h>
+
+          static ssize_t sx_gpu_hop_write(struct file *file, const char __user *ubuf,
+          				size_t count, loff_t *off)
+          {
+          	struct mtk_fhctl *fhctl = __get_fhctl();
+          	struct clk_mt_fhctl *fh;
+          	unsigned int mhz, dds, before, after, later, mon;
+          	int ret;
+
+          	ret = kstrtouint_from_user(ubuf, count, 10, &mhz);
+          	if (ret)
+          		return ret;
+          	if (mhz < 500 || mhz > 750 || !fhctl)
+          		return -EINVAL;
+          	fh = mtk_fh_get_fh_obj_tbl(fhctl, 3);
+          	if (IS_ERR_OR_NULL(fh) || strcmp(fh->pll_data->pll_name, "mfgpll"))
+          		return -ENODEV;
+
+          	before = readl(fh->fh_regs->reg_con1);
+          	if (((before >> 24) & 0x7) != 2)	/* expect post divider /4 */
+          		return -EBUSY;
+          	dds = (mhz * 4 * 16384 + 13) / 26;
+          	ret = fh->hal_ops->pll_hopping(fh, dds, -1);
+          	after = readl(fh->fh_regs->reg_con1);
+          	mon = readl(fh->fh_regs->reg_mon);
+          	msleep(100);
+          	later = readl(fh->fh_regs->reg_con1);
+          	pr_err("ShadowXGPU: %u MHz dds=0x%x ret=%d con1 0x%x -> 0x%x (100ms: 0x%x) mon=0x%x\n",
+          	       mhz, dds, ret, before, after, later, mon);
+          	return count;
+          }
+
+          static const struct file_operations sx_gpu_hop_fops = {
+          	.owner = THIS_MODULE,
+          	.write = sx_gpu_hop_write,
+          };
+
+          static int __init sx_gpu_hop_init(void)
+          {
+          	proc_create("shadowx_gpu_hop", 0200, NULL, &sx_gpu_hop_fops);
+          	return 0;
+          }
+          late_initcall(sx_gpu_hop_init);
+          """
+              with open('drivers/clk/mediatek/clk-fhctl.c', 'a') as f:
+                  f.write(probe)
+              print("OK: added /proc/shadowx_gpu_hop")
 
           def _one(rx, txt):
               m = re.findall(rx, txt)
