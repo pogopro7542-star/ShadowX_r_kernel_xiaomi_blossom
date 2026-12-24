@@ -76,7 +76,7 @@ on:
         type: string
         default: '0'
       gpu_probe:
-        description: Debug - add /proc/shadowx_gpu_hop (write MHz 500-750) to set the GPU PLL through FHCTL and log the registers
+        description: Debug - add /proc/shadowx_gpu_hop (write MHz 500-750 to set and hold the GPU PLL through FHCTL, 0 to release)
         type: boolean
         default: false
       debug_fps_log:
@@ -326,11 +326,17 @@ jobs:
           	ret = kstrtouint_from_user(ubuf, count, 10, &mhz);
           	if (ret)
           		return ret;
-          	if (mhz < 500 || mhz > 750 || !fhctl)
+          	if ((mhz && (mhz < 500 || mhz > 750)) || !fhctl)
           		return -EINVAL;
           	fh = mtk_fh_get_fh_obj_tbl(fhctl, 3);
           	if (IS_ERR_OR_NULL(fh) || strcmp(fh->pll_data->pll_name, "mfgpll"))
           		return -ENODEV;
+
+          	if (!mhz) {	/* 0 = give the PLL back to CON1 */
+          		fh_set_field(fh->fh_regs->reg_hp_en, (0x1U << 3), REG_HP_EN_APMIXEDSYS_CTR);
+          		pr_err("ShadowXGPU: released\n");
+          		return count;
+          	}
 
           	before = readl(fh->fh_regs->reg_con1);
           	if (((before >> 24) & 0x7) != 2)	/* expect post divider /4 */
@@ -343,6 +349,14 @@ jobs:
           	later = readl(fh->fh_regs->reg_con1);
           	pr_err("ShadowXGPU: %u MHz dds=0x%x ret=%d con1 0x%x -> 0x%x (100ms: 0x%x) mon=0x%x\n",
           	       mhz, dds, ret, before, after, later, mon);
+          	/* the hop ends by handing the PLL back to CON1; take it back and hold it */
+          	fh_set_field(fh->fh_regs->reg_cfg, FH_SFSTRX_EN, 1);
+          	fh_set_field(fh->fh_regs->reg_cfg, FH_FHCTLX_EN, 1);
+          	fh_set_field(fh->fh_regs->reg_hp_en, (0x1U << 3), REG_HP_EN_FHCTL_CTR);
+          	msleep(10);
+          	pr_err("ShadowXGPU: hold hp_en=0x%x cfg=0x%x mon=0x%x\n",
+          	       readl(fh->fh_regs->reg_hp_en), readl(fh->fh_regs->reg_cfg),
+          	       readl(fh->fh_regs->reg_mon));
           	return count;
           }
 
