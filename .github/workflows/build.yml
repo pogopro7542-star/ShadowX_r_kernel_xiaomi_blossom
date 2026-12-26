@@ -76,7 +76,7 @@ on:
         type: string
         default: '0'
       gpu_probe:
-        description: Debug - log every GPU clock write (dmesg | grep ShadowXGPU) and add /proc/shadowx_gpu_hop
+        description: Debug - log every GPU clock write (dmesg | grep ShadowXGPU), add /proc/shadowx_gpu_hop and /proc/shadowx_gpu_pll
         type: boolean
         default: false
       debug_fps_log:
@@ -398,6 +398,75 @@ jobs:
               with open(_gc, 'w') as f:
                   f.write(_g)
               print("OK: added GPU clock trace")
+              sweep = r"""
+          /* ShadowX: which GPUPLL_CON1 values does the hardware accept? (debug only)
+           * The GPU stays on the 26 MHz clock for the whole test, so it never runs at a test frequency.
+           */
+          static void sx_pll_try(unsigned int val, int keep_on)
+          {
+          	unsigned int old, now, late, con0, meter;
+          	int held = 0;
+
+          	if (keep_on)
+          		held = !clk_prepare_enable(g_clk->clk_main_parent);
+          	__mt_gpufreq_switch_to_clksrc(CLOCK_SUB);
+          	old = DRV_Reg32(GPUPLL_CON1);
+          	DRV_WriteReg32(GPUPLL_CON1, val);
+          	now = DRV_Reg32(GPUPLL_CON1);
+          	mdelay(1);
+          	late = DRV_Reg32(GPUPLL_CON1);
+          	con0 = DRV_Reg32(GPUPLL_CON0);
+          	meter = mt_get_abist_freq(25);
+          	DRV_WriteReg32(GPUPLL_CON1, 0x80000000 | old);
+          	udelay(50);
+          	__mt_gpufreq_switch_to_clksrc(CLOCK_MAIN);
+          	if (held)
+          		clk_disable_unprepare(g_clk->clk_main_parent);
+          	pr_err("ShadowXPLL: write=0x%08x now=0x%08x 1ms=0x%08x con0=0x%x meter=%u (was 0x%08x)\n",
+          	       val, now, late, con0, meter, old);
+          }
+
+          static ssize_t sx_pll_write(struct file *file, const char __user *ubuf,
+          			    size_t count, loff_t *off)
+          {
+          	static const unsigned int vals[] = {
+          		0x82190000,	/* 650, control */
+          		0x821A2762,	/* 680 */
+          		0x821A89D9,	/* 690 */
+          		0x821AEC4F,	/* 700 */
+          		0x821C13B1,	/* 730 */
+          		0x810D7627,	/* 700 using divide-by-2 */
+          		0x810E6C4F,	/* 750 using divide-by-2 */
+          	};
+          	int i;
+
+          	if (!g_clk || !g_apmixed_base)
+          		return -ENODEV;
+
+          	mutex_lock(&mt_gpufreq_lock);
+          	for (i = 0; i < ARRAY_SIZE(vals); i++)
+          		sx_pll_try(vals[i], 1);
+          	/* the driver's own path may write while the PLL is off */
+          	sx_pll_try(0x821AEC4F, 0);
+          	mutex_unlock(&mt_gpufreq_lock);
+          	return count;
+          }
+
+          static const struct file_operations sx_pll_fops = {
+          	.owner = THIS_MODULE,
+          	.write = sx_pll_write,
+          };
+
+          static int __init sx_pll_init(void)
+          {
+          	proc_create("shadowx_gpu_pll", 0200, NULL, &sx_pll_fops);
+          	return 0;
+          }
+          late_initcall(sx_pll_init);
+          """
+              with open(_gc, 'a') as f:
+                  f.write(sweep)
+              print("OK: added /proc/shadowx_gpu_pll")
 
           def _one(rx, txt):
               m = re.findall(rx, txt)
