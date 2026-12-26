@@ -76,7 +76,7 @@ on:
         type: string
         default: '0'
       gpu_probe:
-        description: Debug - add /proc/shadowx_gpu_hop (write MHz 500-750 to set and hold the GPU PLL through FHCTL, 0 to release)
+        description: Debug - log every GPU clock write (dmesg | grep ShadowXGPU) and add /proc/shadowx_gpu_hop
         type: boolean
         default: false
       debug_fps_log:
@@ -375,6 +375,29 @@ jobs:
               with open('drivers/clk/mediatek/clk-fhctl.c', 'a') as f:
                   f.write(probe)
               print("OK: added /proc/shadowx_gpu_hop")
+
+          if os.environ.get('OC_GPU_PROBE', 'false') == 'true':
+              # trace: does the >680 MHz write reach GPUPLL_CON1, does it stick, and who asks for the next clock
+              _gc = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c'
+              with open(_gc) as f:
+                  _g = f.read()
+              _end = 'gpufreq_pr_debug("@%s: end, freq = %d, GPUPLL_CON1 = 0x%x\\n",'
+              _dump = 'seq_printf(m, "current vcore opp = %d\\n", g_cur_vcore_opp);'
+              assert _g.count(_end) == 1 and _g.count(_dump) == 1, "GPU TRACE PATCH FAILED"
+              _trace = (
+                  'if (g_fixed_freq_volt_state || freq_new > 680000) {\n'
+                  '\t\tpr_err("ShadowXGPU: want=%u dds=0x%x con0=0x%x con1=0x%x volt_en=%d caller=%pS\\n",\n'
+                  '\t\t\tfreq_new, dds, DRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1),\n'
+                  '\t\t\t(int)g_volt_enable_state, __builtin_return_address(0));\n'
+                  '\t\tmdelay(2);\n'
+                  '\t\tpr_err("ShadowXGPU: +2ms con0=0x%x con1=0x%x meter=%u\\n",\n'
+                  '\t\t\tDRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1), mt_get_abist_freq(25));\n'
+                  '\t}\n\t')
+              _raw = 'seq_printf(m, "con0 = 0x%x, con1 = 0x%x\\n", DRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1));\n\t'
+              _g = _g.replace(_end, _trace + _end).replace(_dump, _raw + _dump)
+              with open(_gc, 'w') as f:
+                  f.write(_g)
+              print("OK: added GPU clock trace")
 
           def _one(rx, txt):
               m = re.findall(rx, txt)
