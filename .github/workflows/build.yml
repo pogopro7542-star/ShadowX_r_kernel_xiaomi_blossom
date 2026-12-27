@@ -40,7 +40,7 @@ on:
         type: string
         default: '680000'
       gpu_volt:
-        description: GPU top-step voltage, 10uV units (stock 80000)
+        description: GPU top-step voltage, 10uV units (stock 80000, applied up to 87500; more heat, no extra MHz)
         type: string
         default: '89250'
       chg_ichg_ma:
@@ -198,6 +198,12 @@ jobs:
           assert OC_CPU_VOLT <= 120000, "MAX_VPROC_VOLT is 120000"
           assert OC_CPU_L_KHZ <= 2600000 and OC_CPU_LL_KHZ <= 2100000, "CPU clock out of sane range"
           assert OC_GPU_VOLT <= 90000, "GPU volt out of sane range"
+          if OC_GPU_VOLT > 80000:
+              # the regulator works in 625 steps; stay at or below 87500 (GPU SRAM rail is reported as 87500)
+              _v = min(OC_GPU_VOLT, 87500) // 625 * 625
+              if _v != OC_GPU_VOLT:
+                  print("GPU volt %d -> %d (step/limit)" % (OC_GPU_VOLT, _v))
+              OC_GPU_VOLT = _v
 
           def patch_once(path, pattern, repl):
               with open(path, 'r') as f:
@@ -223,6 +229,27 @@ jobs:
           # chips that report segment 3 (the driver's default) take their top clock from SEG3, not SEG2
           assert OC_GPU_KHZ <= 950000, "gpu_khz above 950000 is outside the GPU PLL code's range"
           patch_once(gpu_hdr, r'(#define\s+SEG3_GPU_DVFS_FREQ0\s+\()\d+(\))', r'\g<1>%d\g<2>' % OC_GPU_KHZ)
+          if OC_GPU_VOLT > 80000:
+              # The stock driver only asks for a vcore LEVEL (top level = 0.80 V), so the table voltage never
+              # reaches the regulator. Write it to vcore as well, and put 0.80 V back before lowering the level.
+              _vc = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c'
+              patch_once(_vc,
+                  r'(static void __mt_gpufreq_vcore_volt_switch\(unsigned int volt_target\)\n\{\n)',
+                  lambda m: m.group(1) +
+                      '\tstatic bool sx_boosted;\n\n'
+                      '\tif (sx_boosted && volt_target <= 80000) {\n'
+                      '\t\tregulator_set_voltage(g_pmic->reg_vcore, 800000, 1312500);\n'
+                      '\t\tsx_boosted = false;\n'
+                      '\t}\n\n')
+              patch_once(_vc,
+                  r'(VCORE_OPP_UNREQ\);\n)(\}\n)',
+                  lambda m: m.group(1) +
+                      '\n\tif (volt_target > 80000) {\n'
+                      '\t\tif (regulator_set_voltage(g_pmic->reg_vcore, volt_target * 10, 1312500))\n'
+                      '\t\t\tpr_err("ShadowXVOLT: could not set %u\\n", volt_target);\n'
+                      '\t\telse\n'
+                      '\t\t\tsx_boosted = true;\n'
+                      '\t}\n' + m.group(2))
 
           # CPU firmware table: the DVFS firmware only receives an OPP INDEX and takes the real frequency/voltage from
           # the PV table (mtk_cpufreq_opp_pv_table.h), not from the kernel table patched above. Patch the C62 rows (level 4).
