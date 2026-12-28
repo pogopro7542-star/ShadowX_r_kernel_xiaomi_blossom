@@ -13,6 +13,9 @@
 
 </div>
 
+> [!IMPORTANT]
+> **This kernel only works on Android 11 to Android 16 (A11 - A16).** Check your Android version before flashing.
+
 ---
 
 ## ✨ Highlights
