@@ -3,6 +3,17 @@ name: Build ShadowX Kernel Blossom (custom OC)
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Release version without the v, e.g. 1.0.0 (use a new number for each release)
+        type: string
+        required: true
+      channel:
+        description: beta = test release, stable = marked as latest
+        type: choice
+        options:
+          - beta
+          - stable
+        default: beta
       variant:
         description: Which build to make
         type: choice
@@ -88,7 +99,23 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Validate the version and make sure it is unused
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: v${{ inputs.version }}${{ inputs.channel == 'beta' && '-beta' || '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.0.0"; exit 1; }
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG already exists, pick a new version"; exit 1
+          fi
+
   build:
+    needs: check
     name: Build (${{ matrix.variant }}, ${{ matrix.refresh }} Hz, cpu ${{ matrix.cpu }})
     runs-on: ubuntu-22.04
     strategy:
@@ -878,7 +905,7 @@ jobs:
 
           ### AnyKernel setup
           properties() { '
-          kernel.string=ShadowX Kernel 4.19.325 (${{ matrix.variant }}) - based on madaraKernel by @zexxadev
+          kernel.string=ShadowX Kernel v${{ inputs.version }} ${{ inputs.channel }} (${{ matrix.variant }}) - based on madaraKernel by @zexxadev
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -991,14 +1018,26 @@ jobs:
           EOF
           fi
 
-          ZIP_NAME="ShadowXKernel-blossom-${{ matrix.variant }}-hz${{ matrix.refresh }}-cpu${{ matrix.cpu }}-t${{ inputs.h_trim }}-chg${{ inputs.chg_ichg_ma }}-${{ inputs.chg_iin_ma }}-b${{ github.run_number }}$( [ "${{ inputs.clean_mode }}" == "true" ] && echo -clean || true )-$(date +%Y%m%d).zip"
+          ROOT="${{ matrix.variant == 'Vanilla' && 'Vanilla' || 'ReSukiSU' }}"
+          ZIP_NAME="ShadowX-v${{ inputs.version }}-${{ inputs.channel }}-blossom-${ROOT}-${{ matrix.refresh }}Hz"
+          if [ "${{ matrix.cpu }}" != "0" ]; then ZIP_NAME="${ZIP_NAME}-cpu${{ matrix.cpu }}"; fi
+          if [ "${{ inputs.clean_mode }}" = "true" ]; then ZIP_NAME="${ZIP_NAME}-clean"; fi
+          ZIP_NAME="${ZIP_NAME}.zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: shadowx-b${{ github.run_number }}
-          name: ShadowX Kernel Blossom (Build #${{ github.run_number }} clean=${{ inputs.clean_mode }} - CPU ${{ inputs.cpu_l_khz }}/${{ inputs.cpu_ll_khz }} GPU ${{ inputs.gpu_khz }} Hz list ${{ inputs.refresh_hz }} trim ${{ inputs.h_trim }} chg ${{ inputs.chg_ichg_ma }}/${{ inputs.chg_iin_ma }} mA)
-          files: "**/ShadowXKernel-*.zip"
-          prerelease: true
+          tag_name: v${{ inputs.version }}${{ inputs.channel == 'beta' && '-beta' || '' }}
+          name: ShadowX v${{ inputs.version }} ${{ inputs.channel == 'beta' && 'Beta' || 'Stable' }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            - Device: blossom
+            - CPU: ${{ inputs.cpu_pairs != '0' && inputs.cpu_pairs || format('{0} / {1} kHz', inputs.cpu_l_khz, inputs.cpu_ll_khz) }}
+            - GPU: ${{ inputs.gpu_khz }} kHz
+            - Refresh rate: ${{ inputs.refresh_hz }} Hz
+            - Charging: ${{ inputs.chg_ichg_ma }} mA
+            - Build: #${{ github.run_number }}
+          files: "**/ShadowX-v*.zip"
+          prerelease: ${{ inputs.channel == 'beta' }}
