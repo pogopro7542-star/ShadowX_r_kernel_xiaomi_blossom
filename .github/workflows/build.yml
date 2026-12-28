@@ -75,10 +75,6 @@ on:
         description: Vertical front porch in lines (0 = stock 10, max 60). Longer pause between frames, touch test above 70 Hz. The DSI clock is raised to keep refresh_hz
         type: string
         default: '0'
-      gpu_probe:
-        description: Debug - log every GPU clock write (dmesg | grep ShadowXGPU), add /proc/shadowx_gpu_hop and /proc/shadowx_gpu_pll
-        type: boolean
-        default: false
       debug_fps_log:
         description: Debug - kernel logs the display clock and timing it programs, and the real refresh rate it measures (dmesg | grep ShadowX)
         type: boolean
@@ -133,7 +129,6 @@ jobs:
           OC_REFRESH_HZ: ${{ matrix.refresh }}
           OC_H_TRIM: ${{ inputs.h_trim }}
           OC_FPS_LOG: ${{ inputs.debug_fps_log }}
-          OC_GPU_PROBE: ${{ inputs.gpu_probe }}
           OC_VFP: ${{ inputs.vfp }}
           OC_KEEP_HBLANK: ${{ inputs.keep_hblank }}
         run: |
@@ -335,165 +330,6 @@ jobs:
 
           OC_VFP = int(os.environ.get('OC_VFP', '0') or 0)
           assert OC_VFP == 0 or 10 <= OC_VFP <= 60, "vfp must be 0 or 10..60"
-
-          if os.environ.get('OC_GPU_PROBE', 'false') == 'true':
-              probe = r"""
-          /* ShadowX: GPU PLL probe through FHCTL (debug only) */
-          #include <linux/proc_fs.h>
-          #include <linux/uaccess.h>
-
-          static ssize_t sx_gpu_hop_write(struct file *file, const char __user *ubuf,
-          				size_t count, loff_t *off)
-          {
-          	struct mtk_fhctl *fhctl = __get_fhctl();
-          	struct clk_mt_fhctl *fh;
-          	unsigned int mhz, dds, before, after, later, mon;
-          	int ret;
-
-          	ret = kstrtouint_from_user(ubuf, count, 10, &mhz);
-          	if (ret)
-          		return ret;
-          	if ((mhz && (mhz < 500 || mhz > 750)) || !fhctl)
-          		return -EINVAL;
-          	fh = mtk_fh_get_fh_obj_tbl(fhctl, 3);
-          	if (IS_ERR_OR_NULL(fh) || strcmp(fh->pll_data->pll_name, "mfgpll"))
-          		return -ENODEV;
-
-          	if (!mhz) {	/* 0 = give the PLL back to CON1 */
-          		fh_set_field(fh->fh_regs->reg_hp_en, (0x1U << 3), REG_HP_EN_APMIXEDSYS_CTR);
-          		pr_err("ShadowXGPU: released\n");
-          		return count;
-          	}
-
-          	before = readl(fh->fh_regs->reg_con1);
-          	if (((before >> 24) & 0x7) != 2)	/* expect post divider /4 */
-          		return -EBUSY;
-          	dds = (mhz * 4 * 16384 + 13) / 26;
-          	ret = fh->hal_ops->pll_hopping(fh, dds, -1);
-          	after = readl(fh->fh_regs->reg_con1);
-          	mon = readl(fh->fh_regs->reg_mon);
-          	msleep(100);
-          	later = readl(fh->fh_regs->reg_con1);
-          	pr_err("ShadowXGPU: %u MHz dds=0x%x ret=%d con1 0x%x -> 0x%x (100ms: 0x%x) mon=0x%x\n",
-          	       mhz, dds, ret, before, after, later, mon);
-          	/* the hop ends by handing the PLL back to CON1; take it back and hold it */
-          	fh_set_field(fh->fh_regs->reg_cfg, FH_SFSTRX_EN, 1);
-          	fh_set_field(fh->fh_regs->reg_cfg, FH_FHCTLX_EN, 1);
-          	fh_set_field(fh->fh_regs->reg_hp_en, (0x1U << 3), REG_HP_EN_FHCTL_CTR);
-          	msleep(10);
-          	pr_err("ShadowXGPU: hold hp_en=0x%x cfg=0x%x mon=0x%x\n",
-          	       readl(fh->fh_regs->reg_hp_en), readl(fh->fh_regs->reg_cfg),
-          	       readl(fh->fh_regs->reg_mon));
-          	return count;
-          }
-
-          static const struct file_operations sx_gpu_hop_fops = {
-          	.owner = THIS_MODULE,
-          	.write = sx_gpu_hop_write,
-          };
-
-          static int __init sx_gpu_hop_init(void)
-          {
-          	proc_create("shadowx_gpu_hop", 0200, NULL, &sx_gpu_hop_fops);
-          	return 0;
-          }
-          late_initcall(sx_gpu_hop_init);
-          """
-              with open('drivers/clk/mediatek/clk-fhctl.c', 'a') as f:
-                  f.write(probe)
-              print("OK: added /proc/shadowx_gpu_hop")
-
-          if os.environ.get('OC_GPU_PROBE', 'false') == 'true':
-              # trace: does the >680 MHz write reach GPUPLL_CON1, does it stick, and who asks for the next clock
-              _gc = 'drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c'
-              with open(_gc) as f:
-                  _g = f.read()
-              _end = 'gpufreq_pr_debug("@%s: end, freq = %d, GPUPLL_CON1 = 0x%x\\n",'
-              _dump = 'seq_printf(m, "current vcore opp = %d\\n", g_cur_vcore_opp);'
-              assert _g.count(_end) == 1 and _g.count(_dump) == 1, "GPU TRACE PATCH FAILED"
-              _trace = (
-                  'if (g_fixed_freq_volt_state || freq_new > 680000) {\n'
-                  '\t\tpr_err("ShadowXGPU: want=%u dds=0x%x con0=0x%x con1=0x%x volt_en=%d caller=%pS\\n",\n'
-                  '\t\t\tfreq_new, dds, DRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1),\n'
-                  '\t\t\t(int)g_volt_enable_state, __builtin_return_address(0));\n'
-                  '\t\tmdelay(2);\n'
-                  '\t\tpr_err("ShadowXGPU: +2ms con0=0x%x con1=0x%x meter=%u\\n",\n'
-                  '\t\t\tDRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1), mt_get_abist_freq(25));\n'
-                  '\t}\n\t')
-              _raw = 'seq_printf(m, "con0 = 0x%x, con1 = 0x%x\\n", DRV_Reg32(GPUPLL_CON0), DRV_Reg32(GPUPLL_CON1));\n\t'
-              _g = _g.replace(_end, _trace + _end).replace(_dump, _raw + _dump)
-              with open(_gc, 'w') as f:
-                  f.write(_g)
-              print("OK: added GPU clock trace")
-              sweep = r"""
-          /* ShadowX: which GPUPLL_CON1 values does the hardware accept? (debug only)
-           * The GPU stays on the 26 MHz clock for the whole test, so it never runs at a test frequency.
-           */
-          static void sx_pll_try(unsigned int val, int keep_on)
-          {
-          	unsigned int old, now, late, con0, meter;
-          	int held = 0;
-
-          	if (keep_on)
-          		held = !clk_prepare_enable(g_clk->clk_main_parent);
-          	__mt_gpufreq_switch_to_clksrc(CLOCK_SUB);
-          	old = DRV_Reg32(GPUPLL_CON1);
-          	DRV_WriteReg32(GPUPLL_CON1, val);
-          	now = DRV_Reg32(GPUPLL_CON1);
-          	mdelay(1);
-          	late = DRV_Reg32(GPUPLL_CON1);
-          	con0 = DRV_Reg32(GPUPLL_CON0);
-          	meter = mt_get_abist_freq(25);
-          	DRV_WriteReg32(GPUPLL_CON1, 0x80000000 | old);
-          	udelay(50);
-          	__mt_gpufreq_switch_to_clksrc(CLOCK_MAIN);
-          	if (held)
-          		clk_disable_unprepare(g_clk->clk_main_parent);
-          	pr_err("ShadowXPLL: write=0x%08x now=0x%08x 1ms=0x%08x con0=0x%x meter=%u (was 0x%08x)\n",
-          	       val, now, late, con0, meter, old);
-          }
-
-          static ssize_t sx_pll_write(struct file *file, const char __user *ubuf,
-          			    size_t count, loff_t *off)
-          {
-          	static const unsigned int vals[] = {
-          		0x82190000,	/* 650, control */
-          		0x821A2762,	/* 680 */
-          		0x821A89D9,	/* 690 */
-          		0x821AEC4F,	/* 700 */
-          		0x821C13B1,	/* 730 */
-          		0x810D7627,	/* 700 using divide-by-2 */
-          		0x810E6C4F,	/* 750 using divide-by-2 */
-          	};
-          	int i;
-
-          	if (!g_clk || !g_apmixed_base)
-          		return -ENODEV;
-
-          	mutex_lock(&mt_gpufreq_lock);
-          	for (i = 0; i < ARRAY_SIZE(vals); i++)
-          		sx_pll_try(vals[i], 1);
-          	/* the driver's own path may write while the PLL is off */
-          	sx_pll_try(0x821AEC4F, 0);
-          	mutex_unlock(&mt_gpufreq_lock);
-          	return count;
-          }
-
-          static const struct file_operations sx_pll_fops = {
-          	.owner = THIS_MODULE,
-          	.write = sx_pll_write,
-          };
-
-          static int __init sx_pll_init(void)
-          {
-          	proc_create("shadowx_gpu_pll", 0200, NULL, &sx_pll_fops);
-          	return 0;
-          }
-          late_initcall(sx_pll_init);
-          """
-              with open(_gc, 'a') as f:
-                  f.write(sweep)
-              print("OK: added /proc/shadowx_gpu_pll")
 
           def _one(rx, txt):
               m = re.findall(rx, txt)
@@ -1115,10 +951,9 @@ jobs:
               write /proc/sys/net/ipv4/tcp_congestion_control bbr
               write /proc/sys/net/ipv4/tcp_fastopen 3
 
-              # Fast eMMC I/O & Disable SPI CRC
+              # Fast eMMC I/O
               write /sys/block/mmcblk0/queue/scheduler noop
               write /sys/block/mmcblk0/queue/read_ahead_kb 128
-              write /sys/module/mmc_core/parameters/use_spi_crc 0
 
               # Bypass MTK PPM Thermal & Power Budget Throttle
               write /proc/ppm/policy_status "1 0"
